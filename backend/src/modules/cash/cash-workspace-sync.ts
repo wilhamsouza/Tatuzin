@@ -1,6 +1,6 @@
 import type { CashSession } from '@prisma/client';
 import type { SyncMaterializerInput, SyncMaterializerResult } from '../sync/materializers/materializer.types';
-import { asRecord, firstString, domainIdentityFor } from '../sync/materializers/payload-utils';
+import { asRecord, firstString, firstInt, domainIdentityFor } from '../sync/materializers/payload-utils';
 import { invalidateCashWorkspaceClosure, lockCashWorkspaceSession } from './cash-workspace.service';
 
 type Guard = {session:CashSession|null;result:SyncMaterializerResult|null};
@@ -42,8 +42,24 @@ export async function guardCashWorkspaceWrite(input:SyncMaterializerInput):Promi
   const localUuid=domainIdentityFor(event,payload,fields,{preferIdempotencyKey:true});
   if(localUuid){
    const where={companyId_localUuid:{companyId:context.company.id,localUuid}};
-   const existing=event.entity==='cashMovement'?await tx.cashEvent.findUnique({where}):event.entity==='sale'?await tx.sale.findUnique({where}):['payment','receipt'].includes(event.entity)?await tx.financialEvent.findUnique({where}):null;
-   if(existing)return {session,result:{outcome:'duplicate',entityServerId:existing.id}};
+   if(event.entity==='cashMovement'){
+    const existing=await tx.cashEvent.findUnique({where});
+    if(existing){
+     const requestedType=firstString(payload,['eventType','type'])??'cashMovement';
+     if(existing.cashSessionId!==session.id || existing.eventType!==requestedType ||
+        existing.amountCents!==firstInt(payload,['amountCents','amount']) ||
+        existing.paymentMethod!==firstString(payload,['paymentMethod']))
+      return rejected('CASH_MOVEMENT_IDENTITY_CONFLICT','Movimento reenviado diverge do original.');
+     if(requestedType==='venda'){
+      const links=await tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "CashPaymentLink" WHERE "companyId" = ${context.company.id} AND "cashEventId" = ${existing.id}`;
+      if(links.length===0)return rejected('CASH_PAYMENT_PROOF_REQUIRED','Movimento antigo exige reconciliacao.');
+     }
+     return {session,result:{outcome:'duplicate',entityServerId:existing.id}};
+    }
+   } else {
+    const existing=event.entity==='sale'?await tx.sale.findUnique({where}):['payment','receipt'].includes(event.entity)?await tx.financialEvent.findUnique({where}):null;
+    if(existing)return {session,result:{outcome:'duplicate',entityServerId:existing.id}};
+   }
   }
   return rejected('CASH_WORKSPACE_CLOSED','Caixa V3 concluido; novos movimentos exigem novo caixa.');
  }

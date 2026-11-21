@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { setInventoryContext } from '../inventory/inventory-context';
 import { Prisma, SyncConflictStatus, SyncEventStatus } from "@prisma/client";
 import { ZodError } from "zod";
@@ -361,17 +362,8 @@ export class SyncEventService {
       },
     });
 
-    if (duplicate != null) {
-      return {
-        bucket: "duplicates" as const,
-        item: {
-          eventId: duplicate.eventId,
-          entity: duplicate.entity,
-          operation: duplicate.operation,
-          serverVersion: duplicate.serverVersion?.toString() ?? null,
-          entityServerId: duplicate.entityServerId,
-        },
-      };
+    if (duplicate != null && duplicate.status !== SyncEventStatus.FAILED) {
+      return this.respondToExistingEvent(context, event, duplicate, prisma);
     }
 
     if (!this.policy.isLocalFirstEntity(event.entity)) {
@@ -395,6 +387,20 @@ export class SyncEventService {
 
     try {
       return await prisma.$transaction(async (tx) => {
+        // Serialize retries before checking the event identity again.
+        const eventLock = `${context.company.id}:${context.device.id}:${event.eventId}`;
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventLock}, 0))::text`;
+        const existing = await tx.syncEvent.findUnique({where:{companyId_deviceId_eventId:{companyId:context.company.id,deviceId:context.device.id,eventId:event.eventId}}});
+        if (existing != null) {
+          const previous = await this.respondToExistingEvent(context, event, existing, tx);
+          if (existing.status !== SyncEventStatus.FAILED ||
+              (previous.bucket === "rejected" && previous.item.code === "SYNC_EVENT_ID_REUSED")) return previous;
+          const outcome = await this.materializeStoredEvent(tx, context, existing);
+          const retried = await tx.syncEvent.findUniqueOrThrow({where:{id:existing.id}});
+          if (outcome === "accepted") return {bucket:"accepted" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
+          if (outcome === "duplicate") return {bucket:"duplicates" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
+          return this.respondToExistingEvent(context, event, retried, tx);
+        }
         await setInventoryContext(tx, { actorUserId: context.user.id, actorName: context.user.name, type: event.entity === 'stockDeduction' ? 'SALE_OUT' : 'STOCK_CHANGE', origin: 'sync:' + event.entity, referenceId: event.entityLocalId ?? event.eventId, operationId: event.eventId });
         const materialized =
           (await this.detectStaleLocalSequence(tx, context, event)) ??
@@ -492,6 +498,15 @@ export class SyncEventService {
             },
           });
 
+          // Financial events that are merely stored as pending must not be
+          // acknowledged as materialized to either old or new clients.
+          if (["sale", "payment", "cashMovement"].includes(event.entity)) {
+            return { bucket: "rejected" as const, item: {
+              eventId: syncEvent.eventId, entity: syncEvent.entity, operation: syncEvent.operation,
+              serverVersion: null, entityServerId: syncEvent.entityServerId,
+              code: materialized.code, message: materialized.message,
+            } };
+          }
           return {
             bucket: "accepted" as const,
             item: {
@@ -627,9 +642,64 @@ export class SyncEventService {
         };
       });
     } catch (error) {
-      const item = await this.failEvent(context, event, error);
-      return { bucket: "rejected" as const, item };
+      return this.failEvent(context, event, error);
     }
+  }
+
+  private async respondToExistingEvent(
+    context: AppContext,
+    event: SyncPushEventInput,
+    duplicate: Prisma.SyncEventGetPayload<{}>,
+    db: Prisma.TransactionClient | typeof prisma,
+  ) {
+      if (duplicate.userId !== context.user.id || duplicate.feature !== event.feature ||
+          duplicate.entity !== event.entity || duplicate.operation !== event.operation ||
+          duplicate.entityLocalId !== (event.entityLocalId ?? null) ||
+          duplicate.occurredAt.getTime() !== new Date(event.occurredAt).getTime() ||
+          !isDeepStrictEqual(duplicate.payload, event.payload)) {
+        return { bucket: "rejected" as const, item: {
+          eventId: event.eventId, entity: event.entity, operation: event.operation,
+          serverVersion: null, entityServerId: null, code: "SYNC_EVENT_ID_REUSED",
+          message: "Identidade de evento reutilizada com dados diferentes.",
+        } };
+      }
+      // Preserve the conflict channel on retries; a stored conflict is not a
+      // successfully materialized duplicate.
+      if (duplicate.status === SyncEventStatus.CONFLICT) {
+        const conflict = await db.syncConflict.findUnique({ where: { syncEventId: duplicate.id } });
+        return { bucket: "conflicts" as const, item: {
+          eventId: duplicate.eventId, entity: duplicate.entity, operation: duplicate.operation,
+          serverVersion: duplicate.serverVersion?.toString() ?? null, entityServerId: duplicate.entityServerId,
+          code: conflict?.code ?? "SYNC_EVENT_NOT_MATERIALIZED",
+          message: conflict?.message ?? "Evento anterior ainda nao foi materializado; requer reconciliacao.",
+        } };
+      }
+      // An event ID is not evidence of successful materialization. In
+      // particular FAILED and PENDING must never be acknowledged as done.
+      if (duplicate.status !== SyncEventStatus.ACCEPTED && duplicate.status !== SyncEventStatus.DUPLICATE) {
+        return {
+          bucket: "rejected" as const,
+          item: {
+            eventId: duplicate.eventId,
+            entity: duplicate.entity,
+            operation: duplicate.operation,
+            serverVersion: duplicate.serverVersion?.toString() ?? null,
+            entityServerId: duplicate.entityServerId,
+            code: duplicate.rejectionCode ?? "SYNC_EVENT_NOT_MATERIALIZED",
+            message: duplicate.rejectionMessage ?? "Evento anterior ainda nao foi materializado; requer reconciliacao.",
+          },
+        };
+      }
+      return {
+        bucket: "duplicates" as const,
+        item: {
+          eventId: duplicate.eventId,
+          entity: duplicate.entity,
+          operation: duplicate.operation,
+          serverVersion: duplicate.serverVersion?.toString() ?? null,
+          entityServerId: duplicate.entityServerId,
+        },
+      };
   }
 
   async reprocessConflict(context: AppContext, conflictId: string) {
@@ -755,6 +825,7 @@ export class SyncEventService {
       await tx.syncEvent.update({
         where: { id: stored.id },
         data: {
+          status: SyncEventStatus.PENDING,
           rejectionCode: materialized.code,
           rejectionMessage: materialized.message,
         },
@@ -950,50 +1021,35 @@ export class SyncEventService {
     };
   }
 
-  private async failEvent(
-    context: AppContext,
-    event: SyncPushEventInput,
-    error: unknown,
-  ): Promise<RejectedItemResult> {
+  private async failEvent(context: AppContext, event: SyncPushEventInput, error: unknown) {
     const details = this.errorDetails(error);
     const message = "Falha inesperada ao materializar evento operacional.";
-    const syncEvent = await prisma.syncEvent.create({
-      data: {
-        companyId: context.company.id,
-        deviceId: context.device.id,
-        userId: context.user.id,
-        eventId: event.eventId,
-        feature: event.feature,
-        entity: event.entity,
-        operation: event.operation,
-        entityLocalId: event.entityLocalId,
-        entityServerId: event.entityServerId,
-        occurredAt: new Date(event.occurredAt),
-        payload: event.payload as Prisma.InputJsonValue,
-        status: SyncEventStatus.FAILED,
-        rejectionCode: "SYNC_MATERIALIZATION_FAILED",
-        rejectionMessage: message,
-      },
+    return prisma.$transaction(async (tx) => {
+      // The failed business transaction has released its lock. Reacquire it
+      // and recheck before persisting the failure and its audit incident.
+      const eventLock = `${context.company.id}:${context.device.id}:${event.eventId}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventLock}, 0))::text`;
+      const existing = await tx.syncEvent.findUnique({where:{companyId_deviceId_eventId:{companyId:context.company.id,deviceId:context.device.id,eventId:event.eventId}}});
+      if (existing != null) return this.respondToExistingEvent(context, event, existing, tx);
+      const syncEvent = await tx.syncEvent.create({
+        data: {
+          companyId: context.company.id, deviceId: context.device.id, userId: context.user.id,
+          eventId: event.eventId, feature: event.feature, entity: event.entity, operation: event.operation,
+          entityLocalId: event.entityLocalId, entityServerId: event.entityServerId,
+          occurredAt: new Date(event.occurredAt), payload: event.payload as Prisma.InputJsonValue,
+          status: SyncEventStatus.FAILED, rejectionCode: "SYNC_MATERIALIZATION_FAILED", rejectionMessage: message,
+        },
+      });
+      await tx.syncIncident.create({data:{
+        companyId: context.company.id, deviceId: context.device.id, userId: context.user.id,
+        syncEventId: syncEvent.id, code: "SYNC_MATERIALIZATION_FAILED", message, severity: "error", details,
+      }});
+      return { bucket: "rejected" as const, item: {
+        eventId: event.eventId, entity: event.entity, operation: event.operation,
+        serverVersion: null, entityServerId: event.entityServerId ?? null,
+        code: "SYNC_MATERIALIZATION_FAILED", message,
+      }};
     });
-
-    await this.createIncident({
-      context,
-      syncEventId: syncEvent.id,
-      code: "SYNC_MATERIALIZATION_FAILED",
-      message,
-      severity: "error",
-      details,
-    });
-
-    return {
-      eventId: event.eventId,
-      entity: event.entity,
-      operation: event.operation,
-      serverVersion: null,
-      entityServerId: event.entityServerId ?? null,
-      code: "SYNC_MATERIALIZATION_FAILED",
-      message,
-    };
   }
 
   private async createRejectedSyncEvent(

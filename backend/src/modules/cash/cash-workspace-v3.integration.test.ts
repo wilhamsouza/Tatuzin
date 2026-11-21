@@ -20,7 +20,26 @@ beforeEach(async()=>{await prisma.cashSession.deleteMany({where:{companyId}});aw
 after(async()=>{await prisma.company.deleteMany({where:{id:companyId}});await prisma.user.deleteMany({where:{id:{in:[userId,otherId]}}});await prisma.$disconnect();});
 async function open(context=a,count=1000){return (await service.open(context,{requestId:randomUUID(),openingBalanceCents:count})).session!;}
 async function push(context:AppContext,uuid:string,entity:string,payload:Record<string,unknown>,localUuid=randomUUID()){
- return prisma.$transaction(tx=>materializer.materialize({tx,context,event:{eventId:randomUUID(),entity,operation:'create',entityLocalId:localUuid,occurredAt:new Date().toISOString()},payload:{cashWorkspaceVersion:3,cashSessionUuid:uuid,uuid:entity==='cashSession'?uuid:localUuid,...payload}} as any));
+ const eventId=randomUUID(), occurredAt=new Date().toISOString();
+ const enriched={cashWorkspaceVersion:3,cashSessionUuid:uuid,uuid:entity==='cashSession'?uuid:localUuid,...payload};
+ const result=await prisma.$transaction(tx=>materializer.materialize({tx,context,event:{eventId,entity,operation:'create',entityLocalId:localUuid,occurredAt},payload:enriched} as any));
+ // The sync service persists accepted sale events after materialization. This
+ // fixture records that origin for the materializer-level integration tests.
+ if(entity==='sale' && result.outcome==='accepted') await prisma.syncEvent.create({data:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,eventId,feature:'pdv',entity,operation:'create',entityLocalId:localUuid,entityServerId:result.entityServerId,occurredAt:new Date(occurredAt),payload:enriched,status:'ACCEPTED'}});
+ return result;
+}
+// Closure tests seed an already verified payment, then exercise only the cash
+// movement and closure protocol. The end-to-end sale test below uses the real
+// sale and payment materializers instead.
+async function pushVerifiedSaleMovement(context:AppContext,uuid:string,payload:Record<string,unknown>,localUuid=randomUUID()) {
+ const session=await prisma.cashSession.findUniqueOrThrow({where:{companyId_localUuid:{companyId:context.company.id,localUuid:uuid}}});
+ const existing=await prisma.financialEvent.findUnique({where:{companyId_localUuid:{companyId:context.company.id,localUuid}}});
+ if(!existing){
+  const amount=Number(payload.amountCents), method=String(payload.paymentMethod);
+  const sale=await prisma.sale.create({data:{companyId:context.company.id,cashSessionId:session.id,sellerUserId:context.user.id,localUuid:randomUUID(),paymentType:'vista',paymentMethod:method,totalAmountCents:amount,totalCostCents:0,soldAt:new Date()}});
+  await prisma.financialEvent.create({data:{companyId:context.company.id,saleId:sale.id,localUuid,eventType:'sale_payment',amountCents:amount,paymentType:method,createdAt:new Date(),metadata:{cashMovementProof:{version:1,actorUserId:context.user.id,companyId:context.company.id,sessionId:session.id,movementUuid:localUuid}}}});
+ }
+ return push(context,uuid,'cashMovement',payload,localUuid);
 }
 const ack=(context:AppContext,session:any)=>service.acknowledge(context,session.uuid,session.closureRequest.requestId,{generation:session.closureRequest.generation,revision:session.closureRequest.revision,drained:true});
 
@@ -49,17 +68,17 @@ test('participant and trusted employee/tenant gates apply to all V3 writes; no c
 });
 test('real signed/positive cash withdrawal payloads and Pix do not duplicate float or invent fiado face value',async()=>{
  const session=await open();
- for(const data of [{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},{eventType:'venda',amountCents:500,paymentMethod:'pix'},{eventType:'recebimento_fiado',amountCents:60,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-101,paymentMethod:'dinheiro'},{eventType:'cash_withdrawal',amountCents:30,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-200,paymentMethod:'pix'},{eventType:'suprimento',amountCents:50,paymentMethod:'dinheiro'}])assert.equal((await push(a,session.uuid,'cashMovement',data)).outcome,'accepted');
+ for(const data of [{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},{eventType:'venda',amountCents:500,paymentMethod:'pix'},{eventType:'recebimento_fiado',amountCents:60,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-101,paymentMethod:'dinheiro'},{eventType:'cash_withdrawal',amountCents:30,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-200,paymentMethod:'pix'},{eventType:'suprimento',amountCents:50,paymentMethod:'dinheiro'}])assert.equal((await (data.eventType==='venda'?pushVerifiedSaleMovement(a,session.uuid,data):push(a,session.uuid,'cashMovement',data))).outcome,'accepted');
  assert.equal((await service.get(a)).session!.expectedBalanceCents,1079);
 });
 test('all registered participants ack same revision; late movement invalidates, review/reconfirm then final freeze',async()=>{
  let session=await open();await service.join(b,session.uuid,{requestId:randomUUID()});
- const movementUuid=randomUUID();assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},movementUuid)).outcome,'accepted');
+ const movementUuid=randomUUID();assert.equal((await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},movementUuid)).outcome,'accepted');
  session=(await service.get(a)).session!;
  session=(await service.requestClosure(a,session.uuid,{requestId:randomUUID(),expectedRevision:session.revision,countedBalanceCents:1100,localExpectedBalanceCents:1100})).session!;
  const originalId=session.closureRequest!.requestId;const originalGeneration=session.closureRequest!.generation;
  assert.equal((await ack(a,session)).session!.status,'PENDING_SYNC');
- assert.equal((await push(b,session.uuid,'cashMovement',{eventType:'venda',amountCents:20,paymentMethod:'dinheiro'})).outcome,'accepted');
+ assert.equal((await pushVerifiedSaleMovement(b,session.uuid,{eventType:'venda',amountCents:20,paymentMethod:'dinheiro'})).outcome,'accepted');
  const updated=(await service.get(a)).session!;assert.equal(updated.status,'REVIEW_REQUIRED');assert.ok(updated.closureRequest!.generation>originalGeneration);
  await assert.rejects(ack(b,session),{code:'CASH_CLOSURE_GENERATION_CONFLICT'});
  session=(await service.requestClosure(a,session.uuid,{requestId:randomUUID(),expectedRevision:updated.revision,countedBalanceCents:1120,localExpectedBalanceCents:1120,notes:'Conferencia final do aparelho A',denominations:[{valueCents:1000,quantity:1}],coinsCents:120},originalId)).session!;
@@ -69,8 +88,9 @@ test('all registered participants ack same revision; late movement invalidates, 
  assert.deepEqual(session.closingDetails,{version:2,sessionUuid:session.uuid,expectedBalanceCents:1120,countedBalanceCents:1120,differenceCents:0,blindClosureEnabled:false,policyRevision:0,notes:'Conferencia final do aparelho A',denominations:[{valueCents:1000,quantity:1}],coinsCents:120});
  assert.deepEqual((await service.get(b)).session!.closingDetails,session.closingDetails);
  const frozen=await prisma.cashSession.findUniqueOrThrow({where:{id:session.id}});
- assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},movementUuid)).outcome,'duplicate');
- assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:999,paymentMethod:'dinheiro'})).outcome,'rejected');
+ assert.equal((await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},movementUuid)).outcome,'duplicate');
+ assert.equal((await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:999,paymentMethod:'dinheiro'},movementUuid)).outcome,'rejected');
+ assert.equal((await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:999,paymentMethod:'dinheiro'})).outcome,'rejected');
  assert.equal((await push(a,session.uuid,'cashSession',{status:'closed',expectedBalanceCents:99999})).outcome,'rejected');
  assert.deepEqual((await prisma.cashSession.findUniqueOrThrow({where:{id:session.id}})).payload,frozen.payload);
  assert.equal((await ack(b,session)).session!.status,'CLOSED');
@@ -88,7 +108,7 @@ test('blind request omits expected without oracle, read manager sees it; final c
 });
 test('stale offline request becomes review required; new participant invalidates ack generation; legacy remains separate',async()=>{
  let session=await open();const oldRevision=session.revision;
- assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'})).outcome,'accepted');
+ assert.equal((await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'})).outcome,'accepted');
  session=(await service.requestClosure(a,session.uuid,{requestId:randomUUID(),expectedRevision:oldRevision,countedBalanceCents:1000,localExpectedBalanceCents:1000})).session!;assert.equal(session.status,'REVIEW_REQUIRED');
  await assert.rejects(ack(a,session),{code:'CASH_CLOSURE_REVIEW_REQUIRED'});
  const beforeGeneration=session.closureRequest!.generation;await service.join(b,session.uuid,{requestId:randomUUID()});assert.ok((await service.get(a)).session!.closureRequest!.generation>beforeGeneration);
@@ -122,7 +142,7 @@ test('final acknowledgement races a late write under one session lock; accepted 
   await prisma.cashSession.deleteMany({where:{companyId}});
   let session=await open();await service.join(b,session.uuid,{requestId:randomUUID()});
   session=(await service.requestClosure(a,session.uuid,{requestId:randomUUID(),expectedRevision:session.revision,countedBalanceCents:1000,localExpectedBalanceCents:1000})).session!;await ack(a,session);
-  const [write,close]=await Promise.allSettled([push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'}),ack(b,session)]);
+  const [write,close]=await Promise.allSettled([pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'}),ack(b,session)]);
   const current=(await service.get(a)).session!;
   assert.equal(write.status,'fulfilled');
   if(write.status==='fulfilled'&&write.value.outcome==='accepted'){assert.equal(current.status,'REVIEW_REQUIRED');assert.equal(current.expectedBalanceCents,1010);assert.equal(close.status,'rejected');}
@@ -133,7 +153,7 @@ test('final acknowledgement races a late write under one session lock; accepted 
 test('workspace confirmed UUID coverage, expected and revision remain one snapshot while pushes interleave',async()=>{
  const session=await open();
  const snapshots=await Promise.all(Array.from({length:8},async(_,index)=>{
-  if(index%2===0)await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'});
+  if(index%2===0)await pushVerifiedSaleMovement(a,session.uuid,{eventType:'venda',amountCents:10,paymentMethod:'dinheiro'});
   return (await service.get(a)).session!;
  }));
  for(const snapshot of snapshots){assert.equal(snapshot.expectedBalanceCents,1000+snapshot.confirmedMovementUuids.length*10);assert.equal(snapshot.revision,snapshot.confirmedMovementUuids.length);}
@@ -160,4 +180,107 @@ test('recebimentos parciais por três meios integram caixa central e reenvio nã
  assert.equal(events.length,3);
  assert.equal(events.reduce((total,event)=>total+event.amountCents,0),611);
  assert.equal((await service.get(a)).session!.expectedBalanceCents,1101);
+});
+
+test('vendedor com sales.create registra venda própria sem permissão de sangria',async()=>{
+ const session=await open();
+ const seller={...a,membership:{...a.membership,role:'OPERATOR',permissions:['sales.create']}};
+ const saleUuid=randomUUID(), movementUuid=randomUUID();
+ assert.equal((await push(seller,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ const data={eventType:'venda',amountCents:100,paymentMethod:'dinheiro',saleUuid};
+ assert.equal((await push(seller,session.uuid,'cashMovement',data,movementUuid)).outcome,'conflict');
+ assert.equal((await push(seller,session.uuid,'payment',{saleUuid,localMovementUuid:movementUuid,amountCents:100,paymentMethod:'dinheiro'},movementUuid)).outcome,'accepted');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{...data,amountCents:101},movementUuid)).outcome,'rejected');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{...data,paymentMethod:'pix'},movementUuid)).outcome,'rejected');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{...data,amountCents:-50},movementUuid)).outcome,'rejected');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{eventType:'sangria',amountCents:-50,paymentMethod:'dinheiro'})).outcome,'rejected');
+ assert.equal((await push(seller,session.uuid,'cashMovement',data,movementUuid)).outcome,'accepted');
+ assert.equal((await push(seller,session.uuid,'cashMovement',data,movementUuid)).outcome,'duplicate');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{...data,_sync:{idempotencyKey:randomUUID()}},movementUuid)).outcome,'duplicate');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{...data,amountCents:101},movementUuid)).outcome,'conflict');
+ const onlyWithdraw={...a,membership:{...a.membership,role:'OPERATOR',permissions:['cash.withdraw']}};
+ assert.equal((await push(onlyWithdraw,session.uuid,'cashMovement',{...data,_sync:{idempotencyKey:randomUUID()}},movementUuid)).outcome,'rejected');
+ assert.equal((await push(other,session.uuid,'cashMovement',{...data,_sync:{idempotencyKey:randomUUID()}},movementUuid)).outcome,'rejected');
+ const otherTenant={...seller,company:{...seller.company,id:randomUUID()}};
+ assert.equal((await push(otherTenant,session.uuid,'cashMovement',{...data,_sync:{idempotencyKey:randomUUID()}},movementUuid)).outcome,'rejected');
+ const links=await prisma.$queryRaw<Array<{count:bigint}>>`SELECT count(*) FROM "CashPaymentLink" link JOIN "FinancialEvent" payment ON payment."id" = link."financialEventId" WHERE link."companyId" = ${companyId} AND payment."localUuid" = ${movementUuid}`;
+ assert.equal(links[0].count,1n);
+ assert.equal((await service.get(seller)).session!.expectedBalanceCents,1100);
+});
+
+test('pagamento de venda exige sales.create',async()=>{
+ const session=await open();
+ const saleUuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ const unauthorized={...a,membership:{...a.membership,role:'OPERATOR',permissions:[]}};
+ const forged=await push(unauthorized,session.uuid,'payment',{saleUuid,amountCents:100,paymentMethod:'dinheiro'});
+ assert.equal(forged.outcome,'rejected');
+});
+
+test('pagamento não pode exceder valor comprovado da venda',async()=>{
+ const session=await open();
+ const saleUuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ const forged=await push(a,session.uuid,'payment',{saleUuid,amountCents:9999,paymentMethod:'dinheiro'});
+ assert.equal(forged.outcome,'rejected');
+});
+
+test('pagamentos concorrentes não ultrapassam o saldo da venda e reenvios não alteram valores',async()=>{
+ const session=await open();const saleUuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ const uuids=[randomUUID(),randomUUID()];
+ const results=await Promise.all(uuids.map(uuid=>push(a,session.uuid,'payment',{saleUuid,localMovementUuid:uuid,amountCents:60,paymentMethod:'dinheiro'},uuid)));
+ assert.deepEqual(results.map(result=>result.outcome).sort(),['accepted','rejected']);
+ const accepted=uuids[results.findIndex(result=>result.outcome==='accepted')];
+ assert.equal((await push(a,session.uuid,'payment',{saleUuid,localMovementUuid:accepted,amountCents:60,paymentMethod:'dinheiro'},accepted)).outcome,'duplicate');
+ assert.equal((await push(a,session.uuid,'payment',{saleUuid,localMovementUuid:accepted,amountCents:61,paymentMethod:'dinheiro'},accepted)).outcome,'conflict');
+ const sale=await prisma.sale.findUniqueOrThrow({where:{companyId_localUuid:{companyId,localUuid:saleUuid}}});
+ const sum=await prisma.financialEvent.aggregate({where:{companyId,saleId:sale.id,eventType:'sale_payment'},_sum:{amountCents:true}});
+ assert.equal(sum._sum.amountCents,60);
+});
+
+test('pagamentos parciais comprovados atualizam caixa apenas uma vez',async()=>{
+ const session=await open();const saleUuid=randomUUID();
+ const seller={...a,membership:{...a.membership,role:'OPERATOR',permissions:['sales.create']}};
+ assert.equal((await push(seller,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ for(const amount of [40,60]){
+  const uuid=randomUUID();
+  assert.equal((await push(seller,session.uuid,'payment',{saleUuid,localMovementUuid:uuid,amountCents:amount,paymentMethod:'dinheiro'},uuid)).outcome,'accepted');
+  const data={eventType:'venda',amountCents:amount,paymentMethod:'dinheiro'};
+  assert.equal((await push(seller,session.uuid,'cashMovement',data,uuid)).outcome,'accepted');
+  const retries=await Promise.all([0,1].map(()=>push(seller,session.uuid,'cashMovement',{...data,_sync:{idempotencyKey:randomUUID()}},uuid)));
+  assert.deepEqual(retries.map(result=>result.outcome),['duplicate','duplicate']);
+ }
+ assert.equal((await service.get(seller)).session!.expectedBalanceCents,1100);
+});
+
+test('movimento com haver nao comprovado permanece em conflito',async()=>{
+ const session=await open();const saleUuid=randomUUID(),uuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100,creditGeneratedCents:10},saleUuid)).outcome,'accepted');
+ const payment=await push(a,session.uuid,'payment',{saleUuid,localMovementUuid:uuid,amountCents:110,paymentMethod:'dinheiro'},uuid);
+ assert.equal(payment.outcome,'conflict');
+ assert.equal(payment.code,'PAYMENT_CREDIT_RECONCILIATION_REQUIRED');
+ assert.equal(await prisma.financialEvent.count({where:{companyId,localUuid:uuid}}),0);
+ assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:110,paymentMethod:'dinheiro'},uuid)).outcome,'conflict');
+ assert.equal((await service.get(a)).session!.expectedBalanceCents,1000);
+});
+
+test('desconto limita o pagamento ao total final da venda',async()=>{
+ const session=await open();const saleUuid=randomUUID(),uuid=randomUUID();
+ const seller={...a,membership:{...a.membership,role:'OPERATOR',permissions:['sales.create']}};
+ assert.equal((await push(seller,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',subtotalCents:1000,discountCents:100,totalAmountCents:900},saleUuid)).outcome,'accepted');
+ assert.equal((await push(seller,session.uuid,'payment',{saleUuid,localMovementUuid:uuid,amountCents:901,paymentMethod:'dinheiro'},uuid)).outcome,'rejected');
+ const valid=randomUUID();
+ assert.equal((await push(seller,session.uuid,'payment',{saleUuid,localMovementUuid:valid,amountCents:900,paymentMethod:'dinheiro'},valid)).outcome,'accepted');
+ assert.equal((await push(seller,session.uuid,'cashMovement',{eventType:'venda',amountCents:900,paymentMethod:'dinheiro'},valid)).outcome,'accepted');
+ assert.equal((await service.get(seller)).session!.expectedBalanceCents,1900);
+});
+
+test('venda cancelada não admite novo pagamento',async()=>{
+ const session=await open();const saleUuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100},saleUuid)).outcome,'accepted');
+ await prisma.sale.update({where:{companyId_localUuid:{companyId,localUuid:saleUuid}},data:{status:'canceled',canceledAt:new Date()}});
+ const uuid=randomUUID();
+ assert.equal((await push(a,session.uuid,'payment',{saleUuid,localMovementUuid:uuid,amountCents:100,paymentMethod:'dinheiro'},uuid)).outcome,'rejected');
+ assert.equal((await service.get(a)).session!.expectedBalanceCents,1000);
 });

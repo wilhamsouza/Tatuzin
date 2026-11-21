@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   asRecord,
   firstDate,
@@ -59,6 +60,17 @@ export class CashMovementMaterializer {
       },
     });
     if (existing != null) {
+      const requestedSession = await this.findCashSession(input);
+      if (requestedSession == null && this.hasSessionReference(input)) {
+        return { outcome: 'conflict', code: 'CASH_SESSION_NOT_FOUND', message: 'Sessao de caixa nao encontrada nesta empresa.' };
+      }
+      const requestedType = firstString(input.payload, ['eventType', 'type']) ?? 'cashMovement';
+      if (existing.amountCents !== firstInt(input.payload, ['amountCents', 'amount']) ||
+          existing.eventType !== requestedType ||
+          existing.paymentMethod !== firstString(input.payload, ['paymentMethod']) ||
+          (requestedSession != null && existing.cashSessionId !== requestedSession.id)) {
+        return { outcome: 'conflict', code: 'CASH_MOVEMENT_IDENTITY_CONFLICT', message: 'Identidade de movimento reutilizada com dados diferentes.' };
+      }
       return { outcome: 'duplicate', entityServerId: existing.id };
     }
 
@@ -72,9 +84,14 @@ export class CashMovementMaterializer {
     }
 
     const cashSession = await this.findCashSession(input);
-    const authorization = this.authorizeCashMovement(input, cashSession);
-    if (authorization != null) {
-      return authorization;
+    if (cashSession == null && this.hasSessionReference(input)) {
+      return { outcome: 'conflict', code: 'CASH_SESSION_NOT_FOUND', message: 'Sessao de caixa nao encontrada nesta empresa.' };
+    }
+    const verifiedSale = await this.verifiedSalePayment(input, cashSession, amountCents);
+    if (verifiedSale.result != null) return verifiedSale.result;
+    if (verifiedSale.paymentId == null) {
+      const authorization = this.authorizeCashMovement(input, cashSession);
+      if (authorization != null) return authorization;
     }
 
     const occurredAt = new Date(input.event.occurredAt);
@@ -110,11 +127,61 @@ export class CashMovementMaterializer {
       },
     });
 
+    if (verifiedSale.paymentId != null) {
+      await input.tx.$executeRaw`INSERT INTO "CashPaymentLink" ("id", "companyId", "financialEventId", "cashEventId", "actorUserId") VALUES (${randomUUID()}, ${input.context.company.id}, ${verifiedSale.paymentId}, ${created.id}, ${input.context.user.id})`;
+    }
+
     return {
       outcome: 'accepted',
       entityServerId: created.id,
       materializedAt: created.updatedAt,
     };
+  }
+
+  private async verifiedSalePayment(
+    input: SyncMaterializerInput,
+    session: { id: string; userId: string | null; workspaceVersion: number } | null,
+    amountCents: number,
+  ): Promise<{ paymentId?: string; result?: SyncMaterializerResult }> {
+    if (session?.workspaceVersion !== 3 || firstString(input.payload, ['eventType', 'type']) !== 'venda') return {};
+    const permission = requireSyncPermission(input, 'sales.create', 'Voce nao tem permissao para registrar venda.');
+    if (permission != null) return { result: permission };
+    const movementUuid = firstString(input.payload, ['uuid', 'localMovementUuid']);
+    if (movementUuid == null || movementUuid !== input.event.entityLocalId) {
+      return { result: { outcome: 'rejected', code: 'CASH_PAYMENT_PROOF_REQUIRED', message: 'Movimento de venda precisa de identidade comprovavel.' } };
+    }
+    const payment = await input.tx.financialEvent.findUnique({
+      where: { companyId_localUuid: { companyId: input.context.company.id, localUuid: movementUuid } },
+      include: { sale: true },
+    });
+    const proof = asRecord(asRecord(payment?.metadata).cashMovementProof);
+    // Older events without a server-generated proof must be reviewed; they
+    // must never be silently counted as a validated sale.
+    if (payment == null || proof.version !== 1) {
+      return { result: { outcome: 'conflict', code: 'CASH_PAYMENT_PROOF_REQUIRED', message: 'Pagamento da venda ainda nao possui procedencia comprovada.' } };
+    }
+    const method = firstString(input.payload, ['paymentMethod']);
+    const sale = payment.sale;
+    if (session.userId !== input.context.user.id || proof.actorUserId !== input.context.user.id ||
+        proof.companyId !== input.context.company.id || proof.sessionId !== session.id || proof.movementUuid !== movementUuid ||
+        sale == null || sale.companyId !== input.context.company.id || sale.cashSessionId !== session.id ||
+        sale.sellerUserId !== input.context.user.id || sale.status !== 'active' || sale.paymentType === 'fiado' ||
+        payment.eventType !== 'sale_payment' || amountCents <= 0 || payment.amountCents !== amountCents ||
+        method == null || method !== payment.paymentType || method !== sale.paymentMethod) {
+      return { result: { outcome: 'rejected', code: 'CASH_PAYMENT_PROOF_MISMATCH', message: 'Movimento nao corresponde ao pagamento autorizado.' } };
+    }
+    const links = await input.tx.$queryRaw<Array<{cashEventId: string}>>`SELECT "cashEventId" FROM "CashPaymentLink" WHERE "companyId" = ${input.context.company.id} AND "financialEventId" = ${payment.id}`;
+    if (links.length > 0) {
+      return { result: { outcome: 'duplicate', entityServerId: links[0].cashEventId } };
+    }
+    return { paymentId: payment.id };
+  }
+
+  private hasSessionReference(input: SyncMaterializerInput) {
+    return firstIdentity(input.payload, [
+      'cashSessionId', 'cashSessionServerId', 'cashSessionLocalId',
+      'cashSessionUuid', 'sessionUuid', 'sessionId', 'cashSessionLocalNumericId',
+    ]) != null;
   }
 
   private async findCashSession(input: SyncMaterializerInput) {

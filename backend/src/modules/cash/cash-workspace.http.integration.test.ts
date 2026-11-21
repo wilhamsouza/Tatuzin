@@ -49,10 +49,17 @@ async function call(who: Actor, method: string, path: string, body?: Record<stri
   return result;
 }
 async function movement(who: Actor, uuid: string, amount: number) {
-  const movementUuid = randomUUID();
-  const event = {eventId:randomUUID(),feature:'pdv',entity:'cashMovement',operation:'create',entityLocalId:movementUuid,occurredAt:new Date().toISOString(),payload:{uuid:movementUuid,cashWorkspaceVersion:3,cashEmployeeId:who.userId,cashSessionUuid:uuid,eventType:'venda',amountCents:amount,paymentMethod:'dinheiro'}};
+  const saleUuid = randomUUID(), saleEventId = randomUUID(), movementUuid = randomUUID(), movementEventId = randomUUID();
+  const common = {cashWorkspaceVersion:3,cashEmployeeId:who.userId,cashSessionUuid:uuid};
+  const now = new Date().toISOString();
+  const sale = {eventId:saleEventId,feature:'pdv',entity:'sale',operation:'create',entityLocalId:saleUuid,occurredAt:now,payload:{...common,uuid:saleUuid,paymentType:'vista',paymentMethod:'dinheiro',totalAmountCents:amount,_sync:{eventId:saleEventId,entityLocalId:saleUuid,idempotencyKey:saleEventId}}};
+  const payment = {eventId:movementUuid,feature:'pdv',entity:'payment',operation:'create',entityLocalId:movementUuid,occurredAt:now,payload:{saleUuid,localMovementUuid:movementUuid,amountCents:amount,paymentMethod:'dinheiro',_sync:{eventId:movementUuid,entityLocalId:movementUuid,idempotencyKey:movementUuid}}};
+  const prerequisites = await call(who,'POST','/sync/push',{events:[sale,payment]},202);
+  assert.equal(prerequisites.accepted.length,2,JSON.stringify(prerequisites));
+  const event = {eventId:movementEventId,feature:'pdv',entity:'cashMovement',operation:'create',entityLocalId:movementUuid,occurredAt:now,payload:{...common,uuid:movementUuid,eventType:'venda',amountCents:amount,paymentMethod:'dinheiro',_sync:{eventId:movementEventId,entityLocalId:movementUuid,idempotencyKey:movementEventId}}};
   return call(who,'POST','/sync/push',{events:[event]},202);
 }
+
 before(async () => {
   server = createApp().listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -125,4 +132,43 @@ test('real HTTP two-device employee cash waits for every participant and require
   assert.equal(overview.summary.openEmployees,2);
   assert.equal(overview.summary.totalExpectedBalanceCents,7008);
   assert.equal(overview.employees.find((row:any)=>row.employee.id===first.userId).sessionUuid,next.uuid);
+});
+
+test('vendedor autorizado sincroniza venda sem permissão de sangria via HTTP', async () => {
+  const seller = await actor(undefined, 'SELLER');
+  await prisma.employeeProfile.updateMany({where:{companyId:seller.companyId,userId:seller.userId},data:{permissions:['sales.create','cash.open','cash.close']}});
+  const opened = (await call(seller,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:1000})).session;
+  const accepted = await movement(seller,opened.uuid,100);
+  assert.equal(accepted.accepted.length,1,JSON.stringify(accepted));
+  const links = await prisma.$queryRaw<Array<{count:bigint}>>`SELECT count(*) FROM "CashPaymentLink" WHERE "companyId" = ${seller.companyId}`;
+  assert.equal(links[0].count,1n);
+  const withdrawalUuid=randomUUID();
+  const withdrawal={eventId:randomUUID(),feature:'pdv',entity:'cashMovement',operation:'create',entityLocalId:withdrawalUuid,occurredAt:new Date().toISOString(),payload:{uuid:withdrawalUuid,cashWorkspaceVersion:3,cashEmployeeId:seller.userId,cashSessionUuid:opened.uuid,eventType:'sangria',amountCents:-50,paymentMethod:'dinheiro'}};
+  const denied=await call(seller,'POST','/sync/push',{events:[withdrawal]},202);
+  assert.equal(denied.rejected[0]?.code,'SYNC_PERMISSION_REQUIRED');
+  assert.equal((await call(seller,'GET','/app/cash/workspace')).session.expectedBalanceCents,1100);
+  await prisma.employeeProfile.updateMany({where:{companyId:seller.companyId,userId:seller.userId},data:{permissions:['cash.withdraw','cash.open']}});
+  const forgedUuid=randomUUID();
+  const forged={eventId:randomUUID(),feature:'pdv',entity:'cashMovement',operation:'create',entityLocalId:forgedUuid,occurredAt:new Date().toISOString(),payload:{uuid:forgedUuid,cashWorkspaceVersion:3,cashSessionUuid:opened.uuid,eventType:'venda',amountCents:50,paymentMethod:'dinheiro'}};
+  const rejected=await call(seller,'POST','/sync/push',{events:[forged]},202);
+  assert.equal(rejected.rejected[0]?.code,'SYNC_PERMISSION_REQUIRED');
+});
+
+test('reenvios simultâneos do mesmo movimento não duplicam nem falham', async () => {
+  const seller = await actor(undefined, 'SELLER');
+  await prisma.employeeProfile.updateMany({where:{companyId:seller.companyId,userId:seller.userId},data:{permissions:['sales.create','cash.open','cash.close']}});
+  const session=(await call(seller,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0})).session;
+  const saleUuid=randomUUID(), paymentUuid=randomUUID(), eventId=randomUUID(), occurredAt=new Date().toISOString();
+  const common={cashWorkspaceVersion:3,cashSessionUuid:session.uuid};
+  const sale={eventId:randomUUID(),feature:'pdv',entity:'sale',operation:'create',entityLocalId:saleUuid,occurredAt,payload:{...common,uuid:saleUuid,paymentType:'vista',paymentMethod:'dinheiro',totalAmountCents:100}};
+  const payment={eventId:paymentUuid,feature:'pdv',entity:'payment',operation:'create',entityLocalId:paymentUuid,occurredAt,payload:{saleUuid,localMovementUuid:paymentUuid,amountCents:100,paymentMethod:'dinheiro'}};
+  const prepared=await call(seller,'POST','/sync/push',{events:[sale,payment]},202);
+  assert.equal(prepared.accepted.length,2,JSON.stringify(prepared));
+  const cash={eventId,feature:'pdv',entity:'cashMovement',operation:'create',entityLocalId:paymentUuid,occurredAt,payload:{...common,uuid:paymentUuid,eventType:'venda',amountCents:100,paymentMethod:'dinheiro'}};
+  const responses=await Promise.all([0,1].map(()=>call(seller,'POST','/sync/push',{events:[cash]},202)));
+  assert.equal(responses.reduce((sum,response)=>sum+response.accepted.length,0),1);
+  assert.equal(responses.reduce((sum,response)=>sum+response.duplicates.length,0),1);
+  assert.equal((await call(seller,'GET','/app/cash/workspace')).session.expectedBalanceCents,100);
+  const links=await prisma.$queryRaw<Array<{count:bigint}>>`SELECT count(*) FROM "CashPaymentLink" WHERE "companyId" = ${seller.companyId}`;
+  assert.equal(links[0].count,1n);
 });

@@ -1,4 +1,5 @@
 import {
+  asRecord,
   domainIdentityFor,
   firstDate,
   firstString,
@@ -6,6 +7,7 @@ import {
   syncMetadataFor,
 } from './payload-utils';
 import { SaleMaterializer } from './sale.materializer';
+import { requireSyncPermission } from './sync-authorization';
 import type {
   SyncMaterializerInput,
   SyncMaterializerResult,
@@ -24,6 +26,11 @@ export class PaymentMaterializer {
         message: 'payment aceita create, append ou upsert nesta etapa.',
       };
     }
+
+    const permission = requireSyncPermission(
+      input, 'sales.create', 'Voce nao tem permissao para registrar pagamento de venda.',
+    );
+    if (permission != null) return permission;
 
     const localUuid = domainIdentityFor(
       input.event,
@@ -56,7 +63,7 @@ export class PaymentMaterializer {
       };
     }
 
-    const sale = await this.saleMaterializer.findSale(input);
+    let sale = await this.saleMaterializer.findSale(input);
     if (sale == null) {
       return {
         outcome: 'conflict',
@@ -69,6 +76,14 @@ export class PaymentMaterializer {
       };
     }
 
+    // Serialize independent offline devices against the same sale before
+    // validating the sum of already materialized payments.
+    await input.tx.$queryRaw`SELECT "id" FROM "Sale" WHERE "id" = ${sale.id} AND "companyId" = ${input.context.company.id} FOR UPDATE`;
+    sale = await input.tx.sale.findFirst({ where: { id: sale.id, companyId: input.context.company.id } });
+    if (sale == null) {
+      return { outcome: 'conflict', code: 'SALE_NOT_FOUND', message: 'Venda nao encontrada para pagamento.' };
+    }
+
     const existing = await input.tx.financialEvent.findUnique({
       where: {
         companyId_localUuid: {
@@ -77,9 +92,67 @@ export class PaymentMaterializer {
         },
       },
     });
+    const paymentMethod = firstString(input.payload, ['paymentMethod', 'paymentType']);
     if (existing != null) {
+      if (existing.saleId !== sale.id || existing.eventType !== 'sale_payment' ||
+          existing.amountCents !== amountCents || existing.paymentType !== paymentMethod) {
+        return { outcome: 'conflict', code: 'PAYMENT_IDENTITY_CONFLICT', message: 'Identidade de pagamento reutilizada com dados diferentes.' };
+      }
       return { outcome: 'duplicate', entityServerId: existing.id };
     }
+    if (sale.status !== 'active' || sale.paymentType === 'fiado' ||
+        sale.sellerUserId !== input.context.user.id) {
+      return { outcome: 'rejected', code: 'PAYMENT_SALE_MISMATCH', message: 'Pagamento nao corresponde a venda autorizada.' };
+    }
+    const saleCash = sale.cashSessionId == null ? null : await input.tx.cashSession.findFirst({
+      where: { id: sale.cashSessionId, companyId: input.context.company.id },
+      select: { id: true, localUuid: true, userId: true, workspaceVersion: true },
+    });
+    if (saleCash?.workspaceVersion === 3 && (sale.creditUsedCents !== 0 || sale.creditGeneratedCents !== 0)) {
+      return { outcome: 'conflict', code: 'PAYMENT_CREDIT_RECONCILIATION_REQUIRED',
+        message: 'O haver desta venda precisa ser reconciliado antes do pagamento.' };
+    }
+    const paid = await input.tx.financialEvent.aggregate({
+      where: { companyId: input.context.company.id, saleId: sale.id, eventType: 'sale_payment' },
+      _sum: { amountCents: true },
+    });
+    const limit = Math.max(0, sale.totalAmountCents - sale.creditUsedCents) + sale.creditGeneratedCents;
+    if ((paid._sum.amountCents ?? 0) + amountCents > limit) {
+      return { outcome: 'rejected', code: 'PAYMENT_AMOUNT_EXCEEDS_SALE', message: 'Pagamento excede o limite da venda.' };
+    }
+    if (paymentMethod == null) {
+      return { outcome: 'rejected', code: 'PAYMENT_METHOD_REQUIRED', message: 'Pagamento precisa de forma identificada.' };
+    }
+    if (paymentMethod !== sale.paymentMethod) {
+      // The old sale contract did not require a payment method. Only treat it
+      // as unknown if the persisted original event proves it was omitted.
+      const original = await input.tx.syncEvent.findFirst({
+        where: { companyId: input.context.company.id, entity: 'sale', entityServerId: sale.id, status: 'ACCEPTED' },
+        select: { payload: true },
+      });
+      if (original == null || firstString(asRecord(original.payload), ['paymentMethod']) != null) {
+        return { outcome: 'rejected', code: 'PAYMENT_SALE_MISMATCH', message: 'Forma de pagamento diverge da venda autorizada.' };
+      }
+    }
+
+    const cashSession = saleCash;
+    const movementUuid = firstString(input.payload, ['localMovementUuid']);
+    const saleOrigin = await input.tx.syncEvent.findFirst({
+      where: { companyId: input.context.company.id, entity: 'sale', entityServerId: sale.id, status: 'ACCEPTED' },
+      select: { userId: true, payload: true },
+    });
+    const originPayload = asRecord(saleOrigin?.payload);
+    const cashMovementProof = cashSession?.workspaceVersion === 3 &&
+      cashSession.userId === input.context.user.id && saleOrigin?.userId === input.context.user.id &&
+      firstString(originPayload, ['cashSessionUuid', 'cashSessionLocalId']) === cashSession.localUuid &&
+      firstString(originPayload, ['paymentMethod']) === paymentMethod && movementUuid === localUuid &&
+      // Credit mutations are not yet authoritatively reconciled by this
+      // protocol, so their cash movements must remain pending for review.
+      sale.creditUsedCents === 0 && sale.creditGeneratedCents === 0 &&
+      paymentMethod === sale.paymentMethod
+      ? { version: 1, actorUserId: input.context.user.id, companyId: input.context.company.id,
+          sessionId: cashSession.id, movementUuid }
+      : undefined;
 
     const created = await input.tx.financialEvent.create({
       data: {
@@ -88,9 +161,10 @@ export class PaymentMaterializer {
         eventType: 'sale_payment',
         localUuid,
         amountCents,
-        paymentType: firstString(input.payload, ['paymentMethod', 'paymentType']),
+        paymentType: paymentMethod,
         metadata: {
           source: 'operational_sync',
+          ...(cashMovementProof == null ? {} : { cashMovementProof }),
           receiptNumber: firstString(input.payload, ['receiptNumber']),
           eventId: input.event.eventId,
           sync: syncMetadataFor(input.event, input.payload),
