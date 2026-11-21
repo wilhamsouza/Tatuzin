@@ -36,6 +36,18 @@ export class FiadoPaymentsService {
       if (!customer) {
         throw new AppError('Cliente da venda nao pertence a esta empresa.', 409, 'FIADO_SALE_INVALID');
       }
+      // A legacy financial record is not proof of a matching receipt. Do not
+      // infer its effect or silently ignore it when calculating a balance.
+      const ambiguous = await tx.$queryRaw<Array<{id: string}>>`
+        SELECT e."id" FROM "FinancialEvent" e
+        LEFT JOIN "FiadoPayment" p ON p."companyId"=e."companyId" AND p."localUuid"=e."localUuid"
+        WHERE e."companyId"=${companyId} AND e."saleId"=${sale.id} AND e."eventType"='fiado_payment'
+          AND (p."id" IS NULL OR p."saleId"<>e."saleId" OR p."amountCents"<>e."amountCents"
+            OR p."paymentMethod" IS DISTINCT FROM e."paymentType")
+        LIMIT 1`;
+      if (ambiguous.length > 0) {
+        throw new AppError('Recebimento historico precisa de conciliacao antes de novo pagamento.', 409, 'FIADO_LEGACY_RECONCILIATION_REQUIRED');
+      }
       const paid = await tx.fiadoPayment.aggregate({where: {companyId, saleId: sale.id}, _sum: {amountCents: true}});
       if ((paid._sum.amountCents ?? 0) + input.amountCents > sale.totalAmountCents) {
         throw new AppError('Pagamento excede o saldo conhecido da venda.', 409, 'FIADO_PAYMENT_EXCEEDS_BALANCE');

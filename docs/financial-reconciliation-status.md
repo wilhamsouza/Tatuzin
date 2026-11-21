@@ -26,4 +26,6 @@ Clientes antigos continuam usando o protocolo 1. Como esse contrato não possui 
 
 O endpoint legado de recebimentos de fiado serializa pagamentos por venda e verifica o saldo representado pelos registros `FiadoPayment`. O bloqueio impede que requisições simultâneas por esse endpoint ultrapassem o total conhecido, mas não prova que registros `FinancialEvent`, movimentos de caixa ou eventos ainda armazenados em outros aparelhos estejam conciliados. Assim, este endpoint isoladamente não é uma fonte autoritativa do saldo e não pode ser usado como evidência de fechamento conciliado. Registros históricos sem vínculo verificável permanecem para revisão; não são convertidos automaticamente em entradas do livro central.
 
+Quando um evento histórico de fiado aponta para a venda, mas não corresponde em identidade, valor e meio a um recebimento registrado, novos recebimentos pelo endpoint legado são bloqueados para revisão. Essa checagem não encontra eventos sem vínculo de venda e não substitui um protocolo transacional compartilhado entre as duas rotas.
+
 Pagamentos de vendas com uso ou geração de haver permanecem em conflito até que o livro central possa comprovar os efeitos, inclusive para sessões antigas e pagamentos sem sessão identificada. Isso é uma limitação intencional de compatibilidade: não significa que a venda ou o pagamento foram conciliados.

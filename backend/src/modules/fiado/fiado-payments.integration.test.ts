@@ -57,3 +57,11 @@ after(async () => { await prisma.company.deleteMany({where:{id:{in:companies}}})
   await prisma.sale.update({where:{id:saleId},data:{paymentType:'fiado',customerId:foreignCustomer.id}});
   await assert.rejects(service.create(companies[0],input(randomUUID(),1)),{code:'FIADO_SALE_INVALID'});
 });
+
+(enabled ? test : test.skip)('evento financeiro histórico sem pagamento comprovado exige revisão', async () => {
+  const customer=await prisma.customer.create({data:{companyId:companies[0],localUuid:randomUUID(),name:'Cliente histórico'}});
+  const sale=await prisma.sale.create({data:{companyId:companies[0],customerId:customer.id,localUuid:randomUUID(),paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:500,totalCostCents:0,soldAt:new Date()}});
+  await prisma.financialEvent.create({data:{companyId:companies[0],saleId:sale.id,localUuid:randomUUID(),eventType:'fiado_payment',amountCents:100,paymentType:'pix',createdAt:new Date()}});
+  await assert.rejects(service.create(companies[0],{...input(randomUUID(),100),saleId:sale.id}),{code:'FIADO_LEGACY_RECONCILIATION_REQUIRED'});
+  assert.equal(await prisma.fiadoPayment.count({where:{companyId:companies[0],saleId:sale.id}}),0);
+});
