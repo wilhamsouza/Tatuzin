@@ -46,8 +46,12 @@ class OperationalSyncPushResponse {
     required this.duplicates,
     required this.rejected,
     required this.conflicts,
+    this.protocolVersion = 1,
+    this.pending = const [],
   });
 
+  final int protocolVersion;
+  final List<OperationalSyncPushItemResult> pending;
   final String currentServerVersion;
   final List<OperationalSyncPushItemResult> accepted;
   final List<OperationalSyncPushItemResult> duplicates;
@@ -56,6 +60,8 @@ class OperationalSyncPushResponse {
 
   factory OperationalSyncPushResponse.fromJson(Map<String, dynamic> json) {
     return OperationalSyncPushResponse(
+      protocolVersion: _intValue(json['protocolVersion']) ?? 1,
+      pending: _readResultList(json['pending']),
       currentServerVersion: _stringValue(json['currentServerVersion']) ?? '0',
       accepted: _readResultList(json['accepted']),
       duplicates: _readResultList(json['duplicates']),

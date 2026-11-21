@@ -142,6 +142,22 @@ class OperationalSyncRunner {
           );
           syncedCount++;
         }
+        for (final deferred in response.pending) {
+          final matching = pending.where(
+            (item) => item.event.eventId == deferred.eventId,
+          );
+          if (matching.isEmpty) continue;
+          final item = matching.first;
+          await _queueRepository.markDeferred(
+            item,
+            code: deferred.code ?? 'SYNC_DEPENDENCY_PENDING',
+            message:
+                deferred.message ??
+                'Aguardando sincronização de uma dependência.',
+            processedAt: DateTime.now(),
+            nextRetryAt: _nextRetryAt([item]),
+          );
+        }
         for (final item in response.rejected) {
           await _queueRepository.markRejected(
             eventId: item.eventId,

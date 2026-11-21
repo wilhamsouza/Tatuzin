@@ -156,10 +156,11 @@ class SqliteOperationalSyncQueueRepository
       whereArgs = <Object?>[failedStatus, currentTime.toIso8601String()];
     } else {
       where =
-          '(status = ? OR (status = ? AND next_retry_at IS NOT NULL '
-          'AND next_retry_at <= ?))';
+          '((status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?)) '
+          'OR (status = ? AND next_retry_at IS NOT NULL AND next_retry_at <= ?))';
       whereArgs = <Object?>[
         pendingStatus,
+        currentTime.toIso8601String(),
         failedStatus,
         currentTime.toIso8601String(),
       ];
@@ -268,6 +269,31 @@ class SqliteOperationalSyncQueueRepository
       errorCode: code,
       errorMessage: message,
       conflictId: conflictId,
+    );
+  }
+
+  @override
+  Future<void> markDeferred(
+    OperationalSyncQueueItem item, {
+    required String code,
+    required String message,
+    required DateTime processedAt,
+    required DateTime nextRetryAt,
+  }) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      TableNames.operationalSyncEvents,
+      {
+        'status': OperationalSyncQueueStatus.pending.storageValue,
+        'next_retry_at': nextRetryAt.toIso8601String(),
+        'error_code': code,
+        'error_message': message,
+        'updated_at': processedAt.toIso8601String(),
+        'last_pushed_at': processedAt.toIso8601String(),
+        'pushing_started_at': null,
+      },
+      where: 'id = ?',
+      whereArgs: [item.id],
     );
   }
 

@@ -15,3 +15,9 @@ As transações e o saldo de haver anteriores estão no SQLite (`customer_credit
 Antes de liberar débitos, créditos, fiado ou vendas com haver, é necessário sincronizar operações com identidades estáveis, tratar estornos e cancelamentos, validar a conversão explícita de excedentes e definir a reconciliação de saldos legados e conflitos entre aparelhos. Uma abertura administrativa não deve ser invocada automaticamente para evitar esses passos.
 
 A migração é aditiva. O rollback da aplicação deve manter as novas tabelas e lançamentos; qualquer remoção posterior exige uma migração revisada e preservação prévia dos dados. Não aplicar em produção sem ensaio de migração, backup e validação operacional separados.
+
+## Sincronização operacional
+
+O protocolo 2 distingue eventos materializados, duplicados e adiados. Um evento adiado permanece na fila SQLite, respeita um prazo antes do reenvio e é reprocessado pelo servidor com a mesma identidade e os mesmos dados originais. A confirmação só ocorre após a materialização. O cliente novo exige que o servidor confirme o protocolo 2; por isso, o backend compatível deve ser publicado primeiro. Caso encontre um backend antigo, o cliente mantém os eventos para tentativa posterior.
+
+Clientes antigos continuam usando o protocolo 1. Como esse contrato não possui um estado pendente, uma dependência ausente é recusada explicitamente, sem confirmar uma operação que ainda não foi aplicada. A recuperação automática de eventos rejeitados por clientes antigos não está garantida e precisa ser homologada antes de liberar o PR. Este protocolo não substitui a reconciliação financeira nem comprova que aparelhos offline enviaram todos os eventos.

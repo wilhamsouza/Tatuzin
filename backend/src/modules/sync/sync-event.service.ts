@@ -132,6 +132,8 @@ export class SyncEventService {
     const duplicates: PushItemResult[] = [];
     const rejected: RejectedItemResult[] = [];
     const conflicts: RejectedItemResult[] = [];
+    const pending: RejectedItemResult[] = [];
+    const protocolVersion = batch.data.protocolVersion;
 
     for (const rawEvent of batch.data.events) {
       const parsedEvent = syncPushEventSchema.safeParse(rawEvent);
@@ -143,13 +145,15 @@ export class SyncEventService {
       }
 
       const normalizedEvent = this.normalizeEvent(parsedEvent.data);
-      const result = await this.processEvent(context, normalizedEvent);
+      const result = await this.processEvent(context, normalizedEvent, protocolVersion);
       if (result.bucket === "accepted") {
         accepted.push(result.item);
       } else if (result.bucket === "duplicates") {
         duplicates.push(result.item);
       } else if (result.bucket === "conflicts") {
         conflicts.push(result.item);
+      } else if (result.bucket === "pending") {
+        pending.push(result.item);
       } else {
         rejected.push(result.item);
       }
@@ -161,12 +165,15 @@ export class SyncEventService {
 
     return {
       ok: true,
+      protocolVersion,
       currentServerVersion: this.versionService.toDto(currentServerVersion),
       accepted,
       duplicates,
       rejected,
       conflicts,
+      pending,
       summary: {
+        pending: pending.length,
         accepted: accepted.length,
         duplicates: duplicates.length,
         rejected: rejected.length,
@@ -351,7 +358,7 @@ export class SyncEventService {
     };
   }
 
-  private async processEvent(context: AppContext, event: SyncPushEventInput) {
+  private async processEvent(context: AppContext, event: SyncPushEventInput, protocolVersion: number) {
     const duplicate = await prisma.syncEvent.findUnique({
       where: {
         companyId_deviceId_eventId: {
@@ -362,7 +369,8 @@ export class SyncEventService {
       },
     });
 
-    if (duplicate != null && duplicate.status !== SyncEventStatus.FAILED) {
+    if (duplicate != null && duplicate.status !== SyncEventStatus.FAILED &&
+        !(protocolVersion >= 2 && duplicate.status === SyncEventStatus.PENDING)) {
       return this.respondToExistingEvent(context, event, duplicate, prisma);
     }
 
@@ -393,12 +401,14 @@ export class SyncEventService {
         const existing = await tx.syncEvent.findUnique({where:{companyId_deviceId_eventId:{companyId:context.company.id,deviceId:context.device.id,eventId:event.eventId}}});
         if (existing != null) {
           const previous = await this.respondToExistingEvent(context, event, existing, tx);
-          if (existing.status !== SyncEventStatus.FAILED ||
+          if ((existing.status !== SyncEventStatus.FAILED &&
+               !(protocolVersion >= 2 && existing.status === SyncEventStatus.PENDING)) ||
               (previous.bucket === "rejected" && previous.item.code === "SYNC_EVENT_ID_REUSED")) return previous;
           const outcome = await this.materializeStoredEvent(tx, context, existing);
           const retried = await tx.syncEvent.findUniqueOrThrow({where:{id:existing.id}});
           if (outcome === "accepted") return {bucket:"accepted" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
           if (outcome === "duplicate") return {bucket:"duplicates" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
+          if (outcome === "deferred" && protocolVersion >= 2) return {bucket:"pending" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:null,entityServerId:retried.entityServerId,code:retried.rejectionCode??"SYNC_DEPENDENCY_PENDING",message:retried.rejectionMessage??"Dependencia pendente."}};
           return this.respondToExistingEvent(context, event, retried, tx);
         }
         await setInventoryContext(tx, { actorUserId: context.user.id, actorName: context.user.name, type: event.entity === 'stockDeduction' ? 'SALE_OUT' : 'STOCK_CHANGE', origin: 'sync:' + event.entity, referenceId: event.entityLocalId ?? event.eventId, operationId: event.eventId });
@@ -498,25 +508,16 @@ export class SyncEventService {
             },
           });
 
-          // Financial events that are merely stored as pending must not be
-          // acknowledged as materialized to either old or new clients.
-          if (["sale", "payment", "cashMovement"].includes(event.entity)) {
-            return { bucket: "rejected" as const, item: {
-              eventId: syncEvent.eventId, entity: syncEvent.entity, operation: syncEvent.operation,
-              serverVersion: null, entityServerId: syncEvent.entityServerId,
-              code: materialized.code, message: materialized.message,
-            } };
-          }
-          return {
-            bucket: "accepted" as const,
-            item: {
-              eventId: syncEvent.eventId,
-              entity: syncEvent.entity,
-              operation: syncEvent.operation,
-              serverVersion: null,
-              entityServerId: syncEvent.entityServerId,
-            },
+          const pendingItem = {
+            eventId: syncEvent.eventId, entity: syncEvent.entity, operation: syncEvent.operation,
+            serverVersion: null, entityServerId: syncEvent.entityServerId,
+            code: materialized.code, message: materialized.message,
           };
+          // Protocol 1 clients cannot represent pending: reject safely so they
+          // never consider an unmaterialized event complete.
+          return protocolVersion >= 2
+            ? { bucket: "pending" as const, item: pendingItem }
+            : { bucket: "rejected" as const, item: pendingItem };
         }
 
         if (materialized.outcome === "conflict") {
@@ -782,6 +783,7 @@ export class SyncEventService {
       where: {
         companyId: context.company.id,
         deviceId: context.device.id,
+        userId: context.user.id,
         entity: "operationalOrderItem",
         status: SyncEventStatus.PENDING,
       },

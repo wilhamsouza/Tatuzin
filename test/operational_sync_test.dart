@@ -217,6 +217,46 @@ void main() {
   });
 
   group('SqliteOperationalSyncQueueRepository', () {
+    test('evento adiado persiste e volta à fila após o prazo', () async {
+      final appDatabase = _newIsolatedDatabase('deferred-retry');
+      addTearDown(() async => _disposeIsolatedDatabase(appDatabase));
+      final database = await appDatabase.database;
+      final repository = SqliteOperationalSyncQueueRepository(appDatabase);
+      final event = _event(entity: 'sale', id: 'deferred');
+      final now = DateTime(2026, 5, 5, 12);
+      await repository.enqueue(database, event: event);
+      final items = await repository.listPending(
+        limit: 10,
+        retryOnly: false,
+        now: now,
+      );
+      await repository.markPushing(items, startedAt: now);
+      await repository.markDeferred(
+        items.single,
+        code: 'DEPENDENCY',
+        message: 'aguardando',
+        processedAt: now,
+        nextRetryAt: now.add(const Duration(minutes: 1)),
+      );
+
+      final rows = await database.query(TableNames.operationalSyncEvents);
+      expect(
+        rows.single['status'],
+        OperationalSyncQueueStatus.pending.storageValue,
+      );
+      expect(rows.single['error_code'], 'DEPENDENCY');
+      expect(
+        await repository.listPending(limit: 10, retryOnly: false, now: now),
+        isEmpty,
+      );
+      final retry = await repository.listPending(
+        limit: 10,
+        retryOnly: false,
+        now: now.add(const Duration(minutes: 1)),
+      );
+      expect(retry.single.event.eventId, event.eventId);
+    });
+
     test(
       'sale/create reenviado com mesmo eventId continua idempotente',
       () async {
@@ -505,6 +545,50 @@ void main() {
   });
 
   group('OperationalSyncRunner', () {
+    test(
+      'evento adiado permanece pendente e não conta como sincronizado',
+      () async {
+        final event = _event(entity: 'sale', id: 'deferred-sale');
+        final queue = _MemoryOperationalSyncQueueRepository(events: [event]);
+        final remote = _FakeOperationalSyncRemoteDataSource(
+          pushResponse: OperationalSyncPushResponse(
+            protocolVersion: 2,
+            currentServerVersion: '0',
+            accepted: const [],
+            duplicates: const [],
+            rejected: const [],
+            conflicts: const [],
+            pending: [
+              OperationalSyncPushItemResult(
+                eventId: event.eventId,
+                entity: 'sale',
+                operation: 'create',
+                code: 'SYNC_DEPENDENCY_PENDING',
+              ),
+            ],
+          ),
+        );
+        final runner = OperationalSyncRunner(
+          queueRepository: queue,
+          remoteDataSource: remote,
+          snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+            version: '1',
+          ),
+          shouldContinue: () => true,
+          onCacheSnapshotChanged: () {},
+        );
+
+        final result = await runner.run(retryOnly: false);
+
+        expect(result.syncedCount, 0);
+        expect(result.failedCount, 0);
+        expect(
+          queue.statusByEventId[event.eventId],
+          'pending:SYNC_DEPENDENCY_PENDING',
+        );
+      },
+    );
+
     test('push trata accepted duplicate rejected e conflict', () async {
       final accepted = _event(entity: 'sale', id: 'accepted');
       final duplicate = _event(entity: 'cashSession', id: 'duplicate');
@@ -2130,6 +2214,17 @@ class _MemoryOperationalSyncQueueRepository
     required DateTime processedAt,
   }) async {
     statusByEventId[eventId] = 'duplicate:$serverVersion';
+  }
+
+  @override
+  Future<void> markDeferred(
+    OperationalSyncQueueItem item, {
+    required String code,
+    required String message,
+    required DateTime processedAt,
+    required DateTime nextRetryAt,
+  }) async {
+    statusByEventId[item.event.eventId] = 'pending:$code';
   }
 
   @override

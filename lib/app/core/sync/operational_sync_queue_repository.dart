@@ -51,6 +51,14 @@ abstract interface class OperationalSyncQueueRepository {
     required DateTime processedAt,
   });
 
+  Future<void> markDeferred(
+    OperationalSyncQueueItem item, {
+    required String code,
+    required String message,
+    required DateTime processedAt,
+    required DateTime nextRetryAt,
+  });
+
   Future<void> markFailed(
     Iterable<OperationalSyncQueueItem> items, {
     required String message,

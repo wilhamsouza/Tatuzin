@@ -232,6 +232,30 @@ describe("operational local-first sync routes", () => {
     assert.equal(await prisma.syncEvent.count({where:{companyId:fixture.companyId,eventId:event.eventId,status:"PENDING"}}),1);
   });
 
+  it("protocol 2 keeps deferred sale pending and materializes it on safe retry", async () => {
+    const fixture = await createFixture();
+    const customerUuid = `${runId}-customer-pending-v2`;
+    const event = buildEvent("sale-deferred-v2", "sale", {
+      entityLocalId: `${runId}-sale-deferred-v2`,
+      payload: { totalCents: 1000, customerUuid },
+    });
+    const send = () => requestJson("POST", "/sync/push", { token: fixture.token, body: { protocolVersion: 2, events: [event] } });
+    const first = await send();
+    const firstBody = first.data as {protocolVersion:number;pending:Array<{code:string}>;summary:{accepted:number;pending:number}};
+    assert.equal(firstBody.protocolVersion,2);
+    assert.equal(firstBody.summary.accepted,0);
+    assert.equal(firstBody.summary.pending,1);
+    assert.equal(firstBody.pending[0]?.code,"CUSTOMER_DEPENDENCY_PENDING");
+    assert.equal(await prisma.sale.count({where:{companyId:fixture.companyId}}),0);
+    await prisma.customer.create({data:{companyId:fixture.companyId,localUuid:customerUuid,name:"Customer after sync"}});
+    const retries=await Promise.all([send(),send()]);
+    const outcomes=retries.map(response=>response.data as {summary:{accepted:number;duplicates:number;pending:number}});
+    assert.equal(outcomes.reduce((sum,item)=>sum+item.summary.accepted,0),1);
+    assert.equal(outcomes.reduce((sum,item)=>sum+item.summary.duplicates,0),1);
+    assert.equal(await prisma.sale.count({where:{companyId:fixture.companyId}}),1);
+    assert.equal((await prisma.syncEvent.findFirstOrThrow({where:{companyId:fixture.companyId,eventId:event.eventId}})).status,"ACCEPTED");
+  });
+
   it("rejects server-first entities sent to sync push", async () => {
     const fixture = await createFixture();
     const response = await push(fixture, [
@@ -2484,9 +2508,14 @@ describe("operational local-first sync routes", () => {
         .summary.conflicts,
       0,
     );
+    // Protocol 1 has no pending bucket: an unmaterialized event is rejected
+    // for review rather than incorrectly acknowledged as complete.
     assert.equal(
-      (response.data as { summary: { conflicts: number; accepted: number } })
-        .summary.accepted,
+      (response.data as { summary: { accepted: number; rejected: number } }).summary.accepted,
+      0,
+    );
+    assert.equal(
+      (response.data as { summary: { rejected: number } }).summary.rejected,
       1,
     );
 
