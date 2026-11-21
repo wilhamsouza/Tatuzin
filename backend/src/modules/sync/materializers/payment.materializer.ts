@@ -108,7 +108,9 @@ export class PaymentMaterializer {
       where: { id: sale.cashSessionId, companyId: input.context.company.id },
       select: { id: true, localUuid: true, userId: true, workspaceVersion: true },
     });
-    if (saleCash?.workspaceVersion === 3 && (sale.creditUsedCents !== 0 || sale.creditGeneratedCents !== 0)) {
+    // A legacy or missing cash session does not prove that credit was
+    // reconciled. Never accept a payment using an unverified credit balance.
+    if (sale.creditUsedCents !== 0 || sale.creditGeneratedCents !== 0) {
       return { outcome: 'conflict', code: 'PAYMENT_CREDIT_RECONCILIATION_REQUIRED',
         message: 'O haver desta venda precisa ser reconciliado antes do pagamento.' };
     }

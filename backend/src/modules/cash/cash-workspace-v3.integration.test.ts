@@ -5,6 +5,7 @@ import {prisma} from '../../database/prisma';
 import type {AppContext} from '../app/app-context.types';
 import {CashWorkspaceService} from './cash-workspace.service';
 import {SyncMaterializerService} from '../sync/materializers/sync-materializer.service';
+import {PaymentMaterializer} from '../sync/materializers/payment.materializer';
 const database=new URL(process.env.DATABASE_URL??'postgresql://invalid/invalid');
 if(database.hostname!=='127.0.0.1'||database.port!=='55442'||database.pathname!=='/tatuzin_cash_test')throw new Error('V3 Cash tests require explicit disposable DB55442');
 const service=new CashWorkspaceService();const materializer=new SyncMaterializerService();
@@ -263,6 +264,23 @@ test('movimento com haver nao comprovado permanece em conflito',async()=>{
  assert.equal(await prisma.financialEvent.count({where:{companyId,localUuid:uuid}}),0);
  assert.equal((await push(a,session.uuid,'cashMovement',{eventType:'venda',amountCents:110,paymentMethod:'dinheiro'},uuid)).outcome,'conflict');
  assert.equal((await service.get(a)).session!.expectedBalanceCents,1000);
+});
+
+test('pagamentos com haver não conciliado não são aceitos em sessões legadas ou ausentes',async()=>{
+ const session=await open();
+ for(const version of [1,2,null]){
+  const saleUuid=randomUUID(),paymentUuid=randomUUID();
+  assert.equal((await push(a,session.uuid,'sale',{paymentType:'avista',paymentMethod:'dinheiro',totalAmountCents:100,creditUsedCents:50},saleUuid)).outcome,'accepted');
+  const sale=await prisma.sale.findUniqueOrThrow({where:{companyId_localUuid:{companyId,localUuid:saleUuid}}});
+  if(version===null) await prisma.sale.update({where:{id:sale.id},data:{cashSessionId:null}});
+  else await prisma.cashSession.update({where:{id:session.id},data:{workspaceVersion:version}});
+  const paymentPayload={saleUuid,localMovementUuid:paymentUuid,amountCents:50,paymentMethod:'dinheiro'};
+  const payment=await prisma.$transaction(tx=>new PaymentMaterializer().materialize({tx,context:a,event:{eventId:randomUUID(),entity:'payment',operation:'create',entityLocalId:paymentUuid,occurredAt:new Date().toISOString()},payload:paymentPayload} as any));
+  assert.equal(payment.outcome,'conflict');
+  assert.equal(payment.code,'PAYMENT_CREDIT_RECONCILIATION_REQUIRED');
+  assert.equal(await prisma.financialEvent.count({where:{companyId,localUuid:paymentUuid}}),0);
+  await prisma.cashSession.update({where:{id:session.id},data:{workspaceVersion:3}});
+ }
 });
 
 test('desconto limita o pagamento ao total final da venda',async()=>{
