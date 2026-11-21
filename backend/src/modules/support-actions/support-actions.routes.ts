@@ -14,6 +14,7 @@ type SupportActionsRouterDependencies = {
   rbacService?: {
     getSupportActionPermissionContext(
       actorAdminId: string,
+      companyId?: string,
     ): Promise<SupportActionPermissionContext>;
   };
   auditService?: {
@@ -84,6 +85,7 @@ export function createSupportActionsRouter(
           }
         : await rbacService.getSupportActionPermissionContext(
             request.auth.userId,
+            body.companyId,
           );
 
     const payload = buildOperationalActionDryRun(actionPayload, now(), {
@@ -114,7 +116,10 @@ export function createSupportActionsRouter(
               actorAdminId: null,
               permissionKeys: [],
             }
-          : await rbacService.getSupportActionPermissionContext(actorAdminId);
+          : await rbacService.getSupportActionPermissionContext(
+              actorAdminId,
+              typeof request.body?.companyId === "string" ? request.body.companyId : undefined,
+            );
       const payload = await executionService.executeRevokeSession(
         {
           ...readObject(request.body),

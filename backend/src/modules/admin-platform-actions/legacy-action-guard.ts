@@ -8,7 +8,7 @@ export const adminLegacyActionGuard: RequestHandler = (request, _response, next)
   void (async () => {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return next();
     const path = request.path;
-    if (/^\/(permissions|tenant-deletion)(\/|$)/.test(path)) return next();
+    if (/^\/(permissions|tenant-deletion|support-actions)(\/|$)/.test(path)) return next();
     const match = path.match(/^\/companies\/([^/]+)/) ?? path.match(/^\/sync\/companies\/([^/]+)/);
     let companyId = match?.[1] ?? (typeof request.body?.companyId === 'string' ? request.body.companyId : undefined);
     let key: string | undefined;
@@ -22,9 +22,6 @@ export const adminLegacyActionGuard: RequestHandler = (request, _response, next)
       key = 'support.session.revoke';
       const target = await prisma.deviceSession.findUnique({ where: { id: path.split('/')[2] }, select: { companyId: true } });
       companyId = target?.companyId;
-    } else if (path.startsWith('/support-actions')) {
-      const actionKeys: Record<string, string> = { revoke_session: 'support.session.revoke', block_user: 'support.user.block', unblock_user: 'support.user.unblock', force_sync: 'support.sync.force', resolve_conflict: 'support.sync.conflict.resolve', update_license: 'support.license.update', update_android_version_policy: 'support.androidVersionPolicy.update', send_push_notification: 'support.push.send' };
-      key = actionKeys[request.body?.actionType] ?? 'support.session.revoke';
     } else if (/\/support-actions/.test(path)) key = 'support.sync.force';
     else if (/^\/sync\/(events|conflicts)\//.test(path)) {
       key = 'support.sync.conflict.resolve';
