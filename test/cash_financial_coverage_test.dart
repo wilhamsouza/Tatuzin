@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tatuzin/app/core/app_context/app_operational_context.dart';
@@ -11,6 +13,7 @@ import 'package:tatuzin/app/core/session/cached_session_storage.dart';
 import 'package:tatuzin/modules/account/domain/company_receipt_settings.dart';
 import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
+import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
 import 'package:tatuzin/modules/fiado/data/sqlite_fiado_repository.dart';
 import 'package:tatuzin/modules/fiado/domain/entities/fiado_payment_input.dart';
 import 'package:tatuzin/modules/vendas/data/support/sale_cash_effects_support.dart';
@@ -135,6 +138,18 @@ void main() {
         'criado_em': iso,
         'atualizado_em': iso,
       });
+      final sessionUuid = (await balance())['uuid'] as String;
+      await CashWorkspaceStore.write(db, 'cash.employee.context', {
+        'version': 3,
+        'employeeId': 'employee-1',
+        'clientInstanceId': 'device-1',
+      });
+      await CashWorkspaceStore.write(db, 'cash.owner:$sessionUuid', {
+        'version': 3,
+        'employeeId': 'employee-1',
+        'joined': true,
+        'joinedClientInstanceId': 'device-1',
+      });
       final repository = SqliteFiadoRepository(app, context);
       for (final tender in {
         PaymentMethod.cash: 101,
@@ -153,6 +168,35 @@ void main() {
       expect(detail.account.openCents, 390);
       expect((await balance())['saldo_esperado_centavos'], 101);
       expect((await balance())['total_recebimentos_fiado_centavos'], 611);
+      final events = await db.query(
+        TableNames.operationalSyncEvents,
+        where: 'entity = ?',
+        whereArgs: ['cashMovement'],
+      );
+      expect(events, hasLength(3));
+      final payloads = events
+          .map(
+            (e) =>
+                jsonDecode(e['payload_json'] as String) as Map<String, dynamic>,
+          )
+          .toList();
+      expect(payloads.map((p) => p['paymentMethod']).toSet(), {
+        'dinheiro',
+        'pix',
+        'cartao',
+      });
+      expect(payloads.map((p) => p['amountCents']).toSet(), {101, 203, 307});
+      for (final event in events) {
+        final payload =
+            jsonDecode(event['payload_json'] as String) as Map<String, dynamic>;
+        expect(event['event_id'], payload['uuid']);
+        expect(payload['cashWorkspaceVersion'], 3);
+        expect(payload['cashEmployeeId'], 'employee-1');
+        expect(payload['cashSessionUuid'], sessionUuid);
+        expect(payload['referenceType'], 'fiado');
+        expect(payload['referenceId'], fiado);
+      }
+
       await createSaleRepository(
         db,
       ).cancelSale(saleId: sale, reason: 'Cancelamento com três meios');
@@ -276,8 +320,56 @@ void main() {
       );
       expect((await balance())['saldo_esperado_centavos'], -208);
       expect(await db.query(TableNames.caixaMovimentos), hasLength(6));
+      final events = await db.query(
+        TableNames.operationalSyncEvents,
+        where: 'entity = ?',
+        whereArgs: ['cashMovement'],
+      );
+      expect(events, hasLength(6));
+      final payloads = events
+          .map(
+            (e) =>
+                jsonDecode(e['payload_json'] as String) as Map<String, dynamic>,
+          )
+          .toList();
+      expect(
+        payloads.where((p) => p['referenceType'] == 'compra'),
+        hasLength(3),
+      );
+      expect(
+        payloads.where((p) => p['referenceType'] == 'custo'),
+        hasLength(3),
+      );
     },
   );
+
+  test('movimento e evento operacional são revertidos juntos', () async {
+    await expectLater(
+      db.transaction((txn) async {
+        await CashDatabaseSupport.insertMovement(
+          txn,
+          sessionId: sessionId,
+          type: CashMovementType.fiadoReceipt,
+          amountCents: 101,
+          timestamp: now,
+          referenceType: 'fiado',
+          referenceId: 1,
+          paymentMethod: PaymentMethod.cash,
+        );
+        throw StateError('reversão de teste');
+      }),
+      throwsStateError,
+    );
+    expect(await db.query(TableNames.caixaMovimentos), isEmpty);
+    expect(
+      await db.query(
+        TableNames.operationalSyncEvents,
+        where: 'entity = ?',
+        whereArgs: ['cashMovement'],
+      ),
+      isEmpty,
+    );
+  });
 
   test(
     'política é isolada e login antigo não rebaixa revisão persistida',

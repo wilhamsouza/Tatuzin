@@ -148,3 +148,16 @@ test('own unresolved server events block drained acknowledgement; registered dev
  assert.equal((await ack(a,session)).session!.status,'CLOSED');
  await prisma.syncEvent.delete({where:{id:pending.id}});
 });
+
+test('recebimentos parciais por três meios integram caixa central e reenvio não duplica',async()=>{
+ const session=await open(a,1000);
+ for(const [method,amount] of [['dinheiro',101],['pix',203],['cartao',307]] as const){
+  const uuid=randomUUID();const payload={type:'recebimento_fiado',amountCents:amount,paymentMethod:method};
+  assert.equal((await push(a,session.uuid,'cashMovement',payload,uuid)).outcome,'accepted');
+  assert.equal((await push(a,session.uuid,'cashMovement',payload,uuid)).outcome,'duplicate');
+ }
+ const events=await prisma.cashEvent.findMany({where:{companyId,cashSessionId:session.id,eventType:'recebimento_fiado'}});
+ assert.equal(events.length,3);
+ assert.equal(events.reduce((total,event)=>total+event.amountCents,0),611);
+ assert.equal((await service.get(a)).session!.expectedBalanceCents,1101);
+});

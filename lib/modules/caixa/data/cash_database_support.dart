@@ -212,6 +212,43 @@ abstract final class CashDatabaseSupport {
       'criado_em': timestamp.toIso8601String(),
     });
 
+    // These financial writers used to enqueue only legacy sync records. Keep
+    // the movement and its operational event in the caller's transaction.
+    // Sales and manual cash operations enqueue their own events elsewhere.
+    if (referenceType == 'fiado' && type == CashMovementType.fiadoReceipt ||
+        referenceType == 'compra' ||
+        referenceType == 'custo') {
+      await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+        db,
+        event: OperationalSyncEvent(
+          eventId: uuid,
+          feature: 'pdv',
+          entity: 'cashMovement',
+          operation: 'create',
+          entityLocalId: uuid,
+          occurredAt: timestamp,
+          payload: {
+            'localId': id,
+            'uuid': uuid,
+            'cashSessionLocalId': sessionUuid,
+            'cashSessionUuid': sessionUuid,
+            'cashSessionLocalNumericId': sessionId,
+            'sessionId': sessionId,
+            'type': type.dbValue,
+            'referenceType': referenceType,
+            'referenceId': referenceId,
+            'amountCents': amountCents,
+            'description': PaymentMethodNoteCodec.withPaymentMethod(
+              description ?? type.label,
+              paymentMethod: paymentMethod,
+            ),
+            'paymentMethod': paymentMethod?.dbValue,
+            'createdAt': timestamp.toIso8601String(),
+          },
+        ),
+      );
+    }
+
     return InsertedCashMovement(
       id: id,
       uuid: uuid,
