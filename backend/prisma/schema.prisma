@@ -1119,10 +1119,50 @@ model Customer {
   crmTasks          CustomerTask[]
   crmTagAssignments CustomerTagAssignment[]
   crmTimelineEvents CustomerTimelineEvent[]
+  creditAccount     CustomerCreditAccount?
 
   @@unique([companyId, localUuid])
   @@index([companyId, updatedAt])
   @@index([companyId, name])
+}
+
+// Accounts are not initialized from legacy local balances automatically.
+model CustomerCreditAccount {
+  id                String                @id @default(uuid())
+  companyId         String
+  customerLocalUuid String
+  state             String                @default("UNINITIALIZED")
+  balanceCents      Int                   @default(0)
+  revision          Int                   @default(0)
+  initializedAt     DateTime?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  customer          Customer              @relation(fields: [companyId, customerLocalUuid], references: [companyId, localUuid], onDelete: Cascade, map: "CustomerCreditAccount_customer_fkey")
+  entries           CustomerCreditEntry[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, customerLocalUuid])
+}
+
+model CustomerCreditEntry {
+  id                 String                @id @default(uuid())
+  companyId          String
+  accountId          String
+  operationId        String
+  kind               String
+  deltaCents         Int
+  balanceBeforeCents Int
+  balanceAfterCents  Int
+  accountRevision    Int
+  actorUserId        String
+  deviceId           String
+  reason             String?
+  createdAt          DateTime              @default(now())
+  account            CustomerCreditAccount @relation(fields: [companyId, accountId], references: [companyId, id], onDelete: Cascade, map: "CustomerCreditEntry_account_fkey")
+
+  @@unique([companyId, operationId])
+  @@unique([companyId, accountId, accountRevision])
+  @@index([companyId, accountId, createdAt])
 }
 
 model CustomerTag {
