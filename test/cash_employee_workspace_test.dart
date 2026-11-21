@@ -15,6 +15,7 @@ import 'package:tatuzin/app/core/sync/sqlite_operational_sync_queue_repository.d
 import 'package:tatuzin/app/core/utils/id_generator.dart';
 import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_remote.dart';
+import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
 import 'package:tatuzin/modules/caixa/data/sqlite_cash_repository.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_manual_movement_input.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
@@ -56,6 +57,56 @@ void main() {
       remote,
     );
   }
+
+  test(
+    'caixa legado aberto impede nova sessão sem atribuição automática',
+    () async {
+      final app = AppDatabase.forIsolationKey(
+        'legacy-upgrade-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      addTearDown(app.close);
+      final db = await app.database;
+      final legacyId = await CashDatabaseSupport.ensureOpenSession(
+        db,
+        timestamp: DateTime.now(),
+      );
+      final legacy = (await db.query(
+        'caixa_sessoes',
+        where: 'id = ?',
+        whereArgs: [legacyId],
+      )).single;
+      final cloud = _Cloud();
+      final first = await device(cloud, 'device-a', sharedDatabase: app);
+      await expectLater(
+        first.repo.openSession(initialFloatCents: 100),
+        throwsA(isA<ValidationException>()),
+      );
+      expect(first.remote.calls, isEmpty);
+      final switched = await device(
+        cloud,
+        'device-a',
+        employee: 'employee-b',
+        sharedDatabase: app,
+      );
+      await expectLater(
+        switched.repo.openSession(initialFloatCents: 100),
+        throwsA(isA<ValidationException>()),
+      );
+      expect(switched.remote.calls, isEmpty);
+      expect(
+        (await db.query(
+          'caixa_sessoes',
+          where: 'id = ?',
+          whereArgs: [legacyId],
+        )).single['uuid'],
+        legacy['uuid'],
+      );
+      expect(
+        await CashWorkspaceStore.read(db, 'cash.owner:${legacy['uuid']}'),
+        isEmpty,
+      );
+    },
+  );
 
   test(
     'two devices join one employee cash and preserve opening float exactly once',

@@ -72,7 +72,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
       final payload =
           jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
       if (payload['cashEmployeeId'] != null &&
-          payload['cashEmployeeId'] != _operationalContext.currentRemoteUserId) {
+          payload['cashEmployeeId'] !=
+              _operationalContext.currentRemoteUserId) {
         return false;
       }
       return payload['cashSessionUuid'] == uuid ||
@@ -99,7 +100,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         continue;
       }
       if (payload['cashEmployeeId'] != null &&
-          payload['cashEmployeeId'] != _operationalContext.currentRemoteUserId) {
+          payload['cashEmployeeId'] !=
+              _operationalContext.currentRemoteUserId) {
         continue;
       }
       final movementUuid =
@@ -160,6 +162,24 @@ extension CashWorkspaceOperations on SqliteCashRepository {
       if (state['status'] != null && state['status'] != 'OPEN') {
         throw const ValidationException(
           'Conclua ou revise a conferência pendente deste funcionário antes de abrir outro caixa.',
+        );
+      }
+    }
+    // A pre-V3 session has no trustworthy employee identity. Never replace
+    // it with a new cloud session merely because a different user signed in.
+    final legacyCandidates = await db.query(
+      TableNames.caixaSessoes,
+      columns: ['uuid'],
+      where:
+          "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
+      whereArgs: [CashSessionStatus.open.dbValue],
+    );
+    for (final row in legacyCandidates) {
+      final uuid = row['uuid'] as String;
+      final owner = await CashWorkspaceStore.read(db, 'cash.owner:$uuid');
+      if (owner['version'] != 3) {
+        throw const ValidationException(
+          'Existe um caixa antigo aberto neste aparelho. É necessária uma recuperação administrativa antes de abrir outro caixa.',
         );
       }
     }
