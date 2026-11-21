@@ -86,6 +86,11 @@ class SqliteFiadoRepository implements FiadoRepository {
 
   @override
   Future<FiadoDetail> registerPayment(FiadoPaymentInput input) async {
+    if (input.amountCents <= 0) {
+      throw const ValidationException(
+        'Informe um valor de pagamento positivo.',
+      );
+    }
     final database = await _appDatabase.database;
 
     await database.transaction((txn) async {

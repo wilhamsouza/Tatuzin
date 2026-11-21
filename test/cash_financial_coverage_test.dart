@@ -151,6 +151,28 @@ void main() {
         'joinedClientInstanceId': 'device-1',
       });
       final repository = SqliteFiadoRepository(app, context);
+      for (final invalidAmount in [0, -1]) {
+        await expectLater(
+          repository.registerPayment(
+            FiadoPaymentInput(
+              fiadoId: fiado,
+              amountCents: invalidAmount,
+              paymentMethod: PaymentMethod.cash,
+            ),
+          ),
+          throwsA(isA<Exception>()),
+        );
+      }
+      expect((await repository.fetchDetail(fiado)).account.openCents, 1001);
+      expect((await balance())['total_recebimentos_fiado_centavos'], 0);
+      expect(
+        await db.query(
+          TableNames.operationalSyncEvents,
+          where: 'entity = ?',
+          whereArgs: ['cashMovement'],
+        ),
+        isEmpty,
+      );
       for (final tender in {
         PaymentMethod.cash: 101,
         PaymentMethod.pix: 203,
