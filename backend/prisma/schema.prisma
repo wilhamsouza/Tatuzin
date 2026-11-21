@@ -1496,7 +1496,9 @@ model FinancialEvent {
   updatedAt   DateTime @updatedAt
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sale        Sale?    @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  cashPaymentLink CashPaymentLink?
 
+  @@unique([companyId, id])
   @@unique([companyId, localUuid])
   @@index([companyId, createdAt])
   @@index([companyId, eventType])
@@ -1561,11 +1563,28 @@ model CashEvent {
   updatedAt     DateTime     @updatedAt
   company       Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   cashSession   CashSession? @relation(fields: [cashSessionId], references: [id], onDelete: SetNull)
+  cashPaymentLink CashPaymentLink?
 
+  @@unique([companyId, id])
   @@unique([companyId, localUuid])
   @@index([companyId, cashSessionId])
   @@index([companyId, createdAt])
   @@index([companyId, eventType])
+}
+
+// Historical records remain unlinked until their provenance is established.
+model CashPaymentLink {
+  id               String         @id @default(uuid())
+  companyId        String
+  financialEventId String
+  cashEventId      String
+  actorUserId      String
+  createdAt        DateTime       @default(now())
+  financialEvent   FinancialEvent @relation(fields: [companyId, financialEventId], references: [companyId, id], onDelete: Cascade)
+  cashEvent        CashEvent      @relation(fields: [companyId, cashEventId], references: [companyId, id], onDelete: Cascade)
+
+  @@unique([companyId, financialEventId])
+  @@unique([companyId, cashEventId])
 }
 
 model CashSession {
