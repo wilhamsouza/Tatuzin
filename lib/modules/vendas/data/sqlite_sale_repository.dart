@@ -572,6 +572,7 @@ class SqliteSaleRepository implements SaleRepository {
           movementId: cashMovement.id,
           movementUuid: cashMovement.uuid,
           createdAt: now,
+          enqueueOperational: false,
         );
         paymentMovementId = cashMovement.id;
         paymentMovementUuid = cashMovement.uuid;
@@ -661,6 +662,14 @@ class SqliteSaleRepository implements SaleRepository {
       paymentMovementSessionId: paymentMovementSessionId,
       paymentMovementSessionUuid: paymentMovementSessionUuid,
     );
+    if (paymentMovementId != null && paymentMovementUuid != null) {
+      await _registerOperationalCashMovementEvent(
+        txn,
+        movementId: paymentMovementId,
+        movementUuid: paymentMovementUuid,
+        createdAt: now,
+      );
+    }
 
     return CompletedSale(
       saleId: saleId,
@@ -829,11 +838,8 @@ class SqliteSaleRepository implements SaleRepository {
       await queue.enqueue(
         txn,
         event: OperationalSyncEvent(
-          eventId: OperationalSyncEvent.buildEventId(
-            entity: 'payment',
-            operation: 'create',
-            localIdentity: paymentMovementUuid,
-          ),
+          // The movement UUID is the stable identity of this payment on the server.
+          eventId: paymentMovementUuid,
           feature: 'pdv',
           entity: 'payment',
           operation: 'create',
@@ -1169,6 +1175,7 @@ class SqliteSaleRepository implements SaleRepository {
     required int movementId,
     required String movementUuid,
     required DateTime createdAt,
+    bool enqueueOperational = true,
   }) async {
     await _syncStateSupport.registerCashEventForSync(
       txn,
@@ -1176,12 +1183,14 @@ class SqliteSaleRepository implements SaleRepository {
       movementUuid: movementUuid,
       createdAt: createdAt,
     );
-    await _registerOperationalCashMovementEvent(
-      txn,
-      movementId: movementId,
-      movementUuid: movementUuid,
-      createdAt: createdAt,
-    );
+    if (enqueueOperational) {
+      await _registerOperationalCashMovementEvent(
+        txn,
+        movementId: movementId,
+        movementUuid: movementUuid,
+        createdAt: createdAt,
+      );
+    }
   }
 
   String _productIdentityKey(int productId, int? productVariantId) {

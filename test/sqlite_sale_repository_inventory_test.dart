@@ -677,6 +677,15 @@ void main() {
         );
         expect(cashMovementEvent.payload['amountCents'], 9000);
         expect(cashMovementEvent.payload['paymentMethod'], 'dinheiro');
+        expect(paymentEvent.eventId, cashMovementEvent.payload['uuid']);
+        expect(
+          operationalQueue.events.indexOf(saleEvent),
+          lessThan(operationalQueue.events.indexOf(paymentEvent)),
+        );
+        expect(
+          operationalQueue.events.indexOf(paymentEvent),
+          lessThan(operationalQueue.events.indexOf(cashMovementEvent)),
+        );
       },
     );
 
