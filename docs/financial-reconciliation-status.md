@@ -38,4 +38,8 @@ O evento `fiadoReceipt` registra pagamento, evento financeiro e movimento de cai
 
 APKs anteriores que enviam somente `cashMovement` para recebimento de fiado em caixa V3 passam a receber conflito explícito, pois esse evento não comprova qual dívida foi paga. A operação local deve ser preservada para revisão; não existe ainda conversão automática dos eventos antigos. O backend compatível precisa anteceder qualquer cliente que emita `fiadoReceipt`, e esse conjunto não está liberado para implantação.
 
+O teste integrado optativo em `cash-workspace.http.integration.test.ts` executa `test/fiado_cross_stack_test.dart`, transportando o evento real do SQLite para a API local. Exige `TATUZIN_RUN_CROSS_STACK=true`, `FLUTTER_BIN` apontando para o executável Flutter e as variáveis usuais de teste backend; o executor verifica que o PostgreSQL configurado é o banco descartável local esperado. O teste cria uma empresa e dois clientes de teste, consulta contas a receber antes e depois e simula perda da confirmação antes do reenvio.
+
+O segundo cliente do teste consulta diretamente a API Owner. Ainda não há projeção `fiadoReceipt` no pull operacional nem aplicador correspondente no SQLite de outro aparelho. Portanto essa consulta não demonstra atualização automática da dívida no banco local de um segundo aparelho, que permanece pendente de implementação e teste.
+
 Pagamentos de vendas com uso ou geração de haver permanecem em conflito até que o livro central possa comprovar os efeitos, inclusive para sessões antigas e pagamentos sem sessão identificada. Isso é uma limitação intencional de compatibilidade: não significa que a venda ou o pagamento foram conciliados.

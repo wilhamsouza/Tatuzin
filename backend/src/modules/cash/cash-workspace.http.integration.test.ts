@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
 import { before, after, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -87,6 +89,32 @@ test('HTTP sincroniza recebimento de fiado e reenvio sem duplicacao', async () =
   assert.equal(await prisma.financialEvent.count({where:{companyId:who.companyId,localUuid:paymentUuid}}),1);
   assert.equal(await prisma.cashEvent.count({where:{companyId:who.companyId,localUuid:cashMovementUuid}}),1);
   assert.equal((await call(who,'GET','/app/cash/workspace')).session.expectedBalanceCents,500);
+});
+
+test('SQLite real sincroniza fiado na API e outro cliente consulta saldo', {skip:process.env.TATUZIN_RUN_CROSS_STACK !== 'true',timeout:180_000}, async () => {
+  const flutter=process.env.FLUTTER_BIN;
+  assert.ok(flutter,'FLUTTER_BIN deve apontar para o Flutter de teste');
+  const who=await actor();
+  const second=await anotherDevice(who);
+  const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0});
+  const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente integrado'}});
+  const sale=await prisma.sale.create({data:{companyId:who.companyId,customerId:customer.id,localUuid:randomUUID(),paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:10000,totalCostCents:0,soldAt:new Date()}});
+  const fixture={base,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid,saleUuid:sale.localUuid};
+  const output=await new Promise<{code:number|null;log:string}>((resolveResult,reject)=>{
+    const child=spawn(flutter,['test','--no-pub','test/fiado_cross_stack_test.dart'],{cwd:resolve(process.cwd(),'..'),env:{...process.env,TATUZIN_FIADO_TEST_FIXTURE:JSON.stringify(fixture)},stdio:['ignore','pipe','pipe']});
+    let log='';child.stdout.on('data',chunk=>{log+=chunk.toString();});child.stderr.on('data',chunk=>{log+=chunk.toString();});
+    child.on('error',reject);child.on('close',code=>resolveResult({code,log}));
+  });
+  assert.equal(output.code,0,output.log.slice(-12000));
+  const payments=await prisma.fiadoPayment.findMany({where:{companyId:who.companyId,saleId:sale.id}});
+  assert.equal(payments.length,1);assert.equal(payments[0].amountCents,4000);
+  const finance=await prisma.financialEvent.findMany({where:{companyId:who.companyId,saleId:sale.id,eventType:'fiado_payment'}});
+  assert.equal(finance.length,1);assert.equal(finance[0].amountCents,4000);
+  const links=await prisma.$queryRaw<Array<{amountCents:number}>>`SELECT c."amountCents" FROM "CashPaymentLink" l JOIN "CashEvent" c ON c."id"=l."cashEventId" AND c."companyId"=l."companyId" WHERE l."companyId"=${who.companyId} AND l."financialEventId"=${finance[0].id}`;
+  assert.equal(links.length,1);assert.equal(links[0].amountCents,4000);
+  assert.equal(await prisma.cashEvent.count({where:{companyId:who.companyId,cashSessionId:opened.session.id,eventType:'recebimento_fiado'}}),1);
+  const sales=await prisma.sale.aggregate({where:{companyId:who.companyId,status:'active'},_sum:{totalAmountCents:true}});
+  assert.equal(sales._sum.totalAmountCents,10000);
 });
 after(async () => {
   await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
