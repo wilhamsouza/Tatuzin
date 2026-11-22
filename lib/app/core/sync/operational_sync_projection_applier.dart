@@ -8,6 +8,8 @@ import '../app_context/record_identity.dart';
 import '../database/app_database.dart';
 import '../database/table_names.dart';
 import '../utils/app_logger.dart';
+import '../utils/payment_method_note_codec.dart';
+import '../../../modules/vendas/domain/entities/sale_enums.dart';
 import 'operational_sync_policy.dart';
 import 'operational_sync_remote_datasource.dart';
 import 'sqlite_sync_metadata_repository.dart';
@@ -54,6 +56,9 @@ class SqliteOperationalSyncProjectionApplier
 
     final projection = change.projection;
     if (projection == null) {
+      if (change.entity == 'fiadoReceipt') {
+        throw StateError('Recebimento remoto sem projeção verificável.');
+      }
       return;
     }
     _assertSameCompany(projection);
@@ -86,6 +91,9 @@ class SqliteOperationalSyncProjectionApplier
         case 'payment':
           await _applyPayment(txn, change, projection);
           break;
+        case 'fiadoReceipt':
+          await _applyFiadoReceipt(txn, projection);
+          break;
         case 'receipt':
           await _applyReceipt(txn, change, projection);
           break;
@@ -97,6 +105,118 @@ class SqliteOperationalSyncProjectionApplier
           break;
       }
     });
+  }
+
+  Future<void> _applyFiadoReceipt(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final company = _requiredString(projection['companyId'], 'companyId');
+    if (_companyRemoteId == null || company != _companyRemoteId) {
+      throw StateError('Empresa do recebimento não pode ser comprovada.');
+    }
+    final paymentUuid = _requiredString(
+      projection['paymentUuid'],
+      'paymentUuid',
+    );
+    final saleUuid = _requiredString(projection['saleUuid'], 'saleUuid');
+    final customerUuid = _requiredString(
+      projection['customerUuid'],
+      'customerUuid',
+    );
+    final method = _requiredString(
+      projection['paymentMethod'],
+      'paymentMethod',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final amount = projection['amountCents'];
+    if (amount is! int ||
+        amount <= 0 ||
+        !['dinheiro', 'pix', 'cartao'].contains(method) ||
+        DateTime.tryParse(occurredAt) == null) {
+      throw StateError('Recebimento remoto inválido.');
+    }
+    final debts = await db.rawQuery(
+      '''
+      SELECT f.id, f.cliente_id, f.valor_aberto_centavos, f.valor_original_centavos,
+             f.status, c.saldo_devedor_centavos
+      FROM ${TableNames.fiado} f
+      JOIN ${TableNames.vendas} v ON v.id = f.venda_id
+      JOIN ${TableNames.clientes} c ON c.id = f.cliente_id
+      WHERE v.uuid = ? AND c.uuid = ? LIMIT 1
+    ''',
+      [saleUuid, customerUuid],
+    );
+    if (debts.length != 1) {
+      throw StateError(
+        'Venda ou cliente do fiado ainda não está disponível localmente.',
+      );
+    }
+    final debt = debts.single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ?',
+      whereArgs: [paymentUuid],
+      limit: 1,
+    );
+    if (prior.isNotEmpty) {
+      final row = prior.single;
+      if (row['fiado_id'] != debt['id'] ||
+          row['cliente_id'] != debt['cliente_id'] ||
+          row['tipo_lancamento'] != 'pagamento' ||
+          row['valor_centavos'] != amount ||
+          PaymentMethodNoteCodec.parse(row['observacao'] as String?)?.dbValue !=
+              method) {
+        throw StateError(
+          'Identidade do recebimento remoto diverge do histórico local.',
+        );
+      }
+      return;
+    }
+    final open = debt['valor_aberto_centavos'] as int;
+    final customerDebt = debt['saldo_devedor_centavos'] as int;
+    if (!['pendente', 'parcial'].contains(debt['status']) ||
+        open < amount ||
+        customerDebt < amount) {
+      throw StateError(
+        'Recebimento remoto diverge do saldo local; revise as operações pendentes.',
+      );
+    }
+    final remaining = open - amount;
+    final appliedAt = DateTime.now().toIso8601String();
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': paymentUuid,
+      'fiado_id': debt['id'],
+      'cliente_id': debt['cliente_id'],
+      'tipo_lancamento': 'pagamento',
+      'valor_centavos': amount,
+      'data_lancamento': occurredAt,
+      'observacao': PaymentMethodNoteCodec.withPaymentMethod(
+        'Recebimento sincronizado.',
+        paymentMethod: PaymentMethodX.fromDb(method),
+      ),
+      'caixa_movimento_id': null,
+    });
+    await db.update(
+      TableNames.fiado,
+      {
+        'valor_aberto_centavos': remaining,
+        'status': remaining == 0 ? 'quitado' : 'parcial',
+        'atualizado_em': appliedAt,
+        'quitado_em': remaining == 0 ? occurredAt : null,
+      },
+      where: 'id = ?',
+      whereArgs: [debt['id']],
+    );
+    await db.update(
+      TableNames.clientes,
+      {
+        'saldo_devedor_centavos': customerDebt - amount,
+        'atualizado_em': appliedAt,
+      },
+      where: 'id = ?',
+      whereArgs: [debt['cliente_id']],
+    );
   }
 
   Future<void> _applyCashSession(

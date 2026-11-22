@@ -1328,6 +1328,8 @@ export class SyncEventService {
         return this.saleItemProjection(context.company.id, event);
       case "payment":
         return this.paymentProjection(context.company.id, event);
+      case "fiadoReceipt":
+        return this.fiadoReceiptProjection(context.company.id, event);
       case "receipt":
         return this.receiptProjection(context.company.id, event);
       case "stockReservation":
@@ -1350,10 +1352,25 @@ export class SyncEventService {
       "saleCustomerLock",
       "saleItem",
       "payment",
+      "fiadoReceipt",
       "receipt",
       "stockReservation",
       "stockDeduction",
     ].includes(entity);
+  }
+
+  private async fiadoReceiptProjection(companyId: string, event: PullSyncEvent) {
+    const payment = await prisma.fiadoPayment.findFirst({
+      where: { id: event.entityServerId!, companyId },
+      include: { sale: { include: { customer: true } } },
+    });
+    if (!payment || payment.sale.companyId !== companyId ||
+        !payment.sale.customer || payment.sale.customer.companyId !== companyId) return null;
+    return { companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
+      saleUuid: payment.sale.localUuid, saleServerId: payment.sale.id,
+      customerUuid: payment.sale.customer.localUuid, customerServerId: payment.sale.customer.id,
+      amountCents: payment.amountCents, paymentMethod: payment.paymentMethod,
+      occurredAt: payment.createdAt.toISOString() };
   }
 
   private async cashSessionProjection(companyId: string, event: PullSyncEvent) {

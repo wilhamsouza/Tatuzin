@@ -693,6 +693,9 @@ class OperationalSyncRunner {
       }
 
       if (change.projection == null) {
+        if (change.entity == 'fiadoReceipt') {
+          throw StateError('Recebimento remoto sem projeção verificável.');
+        }
         if (pull.usesProjectionContract && change.projectionWarning != null) {
           AppLogger.warn(
             '[OperationalSync] pull_projection_warning_skipped '
@@ -708,6 +711,7 @@ class OperationalSyncRunner {
       }
 
       await _projectionApplier.apply(change);
+      if (change.entity == 'fiadoReceipt') _onCacheSnapshotChanged();
       safeCheckpoint = changeVersion;
       await _queueRepository.saveCheckpoint(safeCheckpoint);
     }
