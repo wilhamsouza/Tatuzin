@@ -169,7 +169,7 @@ void main() {
         await db.query(
           TableNames.operationalSyncEvents,
           where: 'entity = ?',
-          whereArgs: ['cashMovement'],
+          whereArgs: ['fiadoReceipt'],
         ),
         isEmpty,
       );
@@ -193,7 +193,7 @@ void main() {
       final events = await db.query(
         TableNames.operationalSyncEvents,
         where: 'entity = ?',
-        whereArgs: ['cashMovement'],
+        whereArgs: ['fiadoReceipt'],
       );
       expect(events, hasLength(3));
       final payloads = events
@@ -211,12 +211,12 @@ void main() {
       for (final event in events) {
         final payload =
             jsonDecode(event['payload_json'] as String) as Map<String, dynamic>;
-        expect(event['event_id'], payload['uuid']);
+        expect(event['event_id'], payload['paymentUuid']);
         expect(payload['cashWorkspaceVersion'], 3);
         expect(payload['cashEmployeeId'], 'employee-1');
         expect(payload['cashSessionUuid'], sessionUuid);
-        expect(payload['referenceType'], 'fiado');
-        expect(payload['referenceId'], fiado);
+        expect(payload['saleUuid'], 'cash-credit-sale');
+        expect(payload['cashMovementUuid'], isNotEmpty);
       }
 
       await createSaleRepository(

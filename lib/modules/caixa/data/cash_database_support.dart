@@ -183,6 +183,7 @@ abstract final class CashDatabaseSupport {
     int? referenceId,
     String? description,
     PaymentMethod? paymentMethod,
+    bool enqueueFiadoMovement = true,
   }) async {
     await ensureMovementAllowed(db, sessionId);
     final sessionRows = await db.query(
@@ -215,7 +216,9 @@ abstract final class CashDatabaseSupport {
     // These financial writers used to enqueue only legacy sync records. Keep
     // the movement and its operational event in the caller's transaction.
     // Sales and manual cash operations enqueue their own events elsewhere.
-    if (referenceType == 'fiado' && type == CashMovementType.fiadoReceipt ||
+    if (enqueueFiadoMovement &&
+            referenceType == 'fiado' &&
+            type == CashMovementType.fiadoReceipt ||
         referenceType == 'compra' ||
         referenceType == 'custo') {
       await SqliteOperationalSyncQueueRepository.enqueueInTransaction(

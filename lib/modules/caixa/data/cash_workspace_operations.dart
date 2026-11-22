@@ -90,7 +90,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     var delta = 0;
     final rows = await db.query(
       TableNames.operationalSyncEvents,
-      where: "entity = 'cashMovement'",
+      where: "entity IN ('cashMovement', 'fiadoReceipt')",
     );
     for (final row in rows) {
       final payload =
@@ -105,7 +105,9 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         continue;
       }
       final movementUuid =
-          payload['uuid'] as String? ?? row['entity_local_id'] as String?;
+          payload['cashMovementUuid'] as String? ??
+          payload['uuid'] as String? ??
+          row['entity_local_id'] as String?;
       if (confirmed.contains(movementUuid)) continue;
       if (!hasCoverage &&
           (row['status'] == 'accepted' || row['status'] == 'duplicate')) {

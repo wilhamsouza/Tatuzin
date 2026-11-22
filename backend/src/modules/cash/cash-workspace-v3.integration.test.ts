@@ -6,6 +6,7 @@ import type {AppContext} from '../app/app-context.types';
 import {CashWorkspaceService} from './cash-workspace.service';
 import {SyncMaterializerService} from '../sync/materializers/sync-materializer.service';
 import {PaymentMaterializer} from '../sync/materializers/payment.materializer';
+import {FinancialEventsService} from '../financial-events/financial-events.service';
 const database=new URL(process.env.DATABASE_URL??'postgresql://invalid/invalid');
 if(database.hostname!=='127.0.0.1'||database.port!=='55442'||database.pathname!=='/tatuzin_cash_test')throw new Error('V3 Cash tests require explicit disposable DB55442');
 const service=new CashWorkspaceService();const materializer=new SyncMaterializerService();
@@ -28,6 +29,13 @@ async function push(context:AppContext,uuid:string,entity:string,payload:Record<
  // fixture records that origin for the materializer-level integration tests.
  if(entity==='sale' && result.outcome==='accepted') await prisma.syncEvent.create({data:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,eventId,feature:'pdv',entity,operation:'create',entityLocalId:localUuid,entityServerId:result.entityServerId,occurredAt:new Date(occurredAt),payload:enriched,status:'ACCEPTED'}});
  return result;
+}
+async function fiadoSale(){
+ const customer=await prisma.customer.create({data:{companyId,localUuid:randomUUID(),name:'Cliente de fiado'}});
+ return prisma.sale.create({data:{companyId,customerId:customer.id,localUuid:randomUUID(),paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:1000,totalCostCents:0,soldAt:new Date()}});
+}
+async function pushFiado(sessionUuid:string,saleUuid:string,method:string,amount:number,id=randomUUID(),cashId=randomUUID()){
+ return push(a,sessionUuid,'fiadoReceipt',{paymentUuid:id,saleUuid,cashMovementUuid:cashId,amountCents:amount,appliedCents:amount,creditGeneratedCents:0,paymentMethod:method},id);
 }
 // Closure tests seed an already verified payment, then exercise only the cash
 // movement and closure protocol. The end-to-end sale test below uses the real
@@ -69,7 +77,8 @@ test('participant and trusted employee/tenant gates apply to all V3 writes; no c
 });
 test('real signed/positive cash withdrawal payloads and Pix do not duplicate float or invent fiado face value',async()=>{
  const session=await open();
- for(const data of [{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},{eventType:'venda',amountCents:500,paymentMethod:'pix'},{eventType:'recebimento_fiado',amountCents:60,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-101,paymentMethod:'dinheiro'},{eventType:'cash_withdrawal',amountCents:30,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-200,paymentMethod:'pix'},{eventType:'suprimento',amountCents:50,paymentMethod:'dinheiro'}])assert.equal((await (data.eventType==='venda'?pushVerifiedSaleMovement(a,session.uuid,data):push(a,session.uuid,'cashMovement',data))).outcome,'accepted');
+ const sale=await fiadoSale();assert.equal((await pushFiado(session.uuid,sale.localUuid,'dinheiro',60)).outcome,'accepted');
+ for(const data of [{eventType:'venda',amountCents:100,paymentMethod:'dinheiro'},{eventType:'venda',amountCents:500,paymentMethod:'pix'},{eventType:'sangria',amountCents:-101,paymentMethod:'dinheiro'},{eventType:'cash_withdrawal',amountCents:30,paymentMethod:'dinheiro'},{eventType:'sangria',amountCents:-200,paymentMethod:'pix'},{eventType:'suprimento',amountCents:50,paymentMethod:'dinheiro'}])assert.equal((await (data.eventType==='venda'?pushVerifiedSaleMovement(a,session.uuid,data):push(a,session.uuid,'cashMovement',data))).outcome,'accepted');
  assert.equal((await service.get(a)).session!.expectedBalanceCents,1079);
 });
 test('all registered participants ack same revision; late movement invalidates, review/reconfirm then final freeze',async()=>{
@@ -164,6 +173,8 @@ test('own unresolved server events block drained acknowledgement; registered dev
  const pending=await prisma.syncEvent.create({data:{companyId,userId,deviceId:a.device.id,eventId:randomUUID(),feature:'caixa',entity:'cashMovement',operation:'create',entityLocalId:randomUUID(),occurredAt:new Date(),payload:{cashEmployeeId:userId,cashSessionUuid:session.uuid},status:'FAILED'}});
  session=(await service.requestClosure(a,session.uuid,{requestId:randomUUID(),expectedRevision:session.revision,countedBalanceCents:1000,localExpectedBalanceCents:1000})).session!;
  await assert.rejects(ack(a,session),{code:'CASH_DEVICE_NOT_DRAINED'});
+ await prisma.syncEvent.update({where:{id:pending.id},data:{status:'REJECTED'}});
+ await assert.rejects(ack(a,session),{code:'CASH_DEVICE_NOT_DRAINED'});
  await assert.rejects(prisma.companyDevice.delete({where:{id:a.device.id}}),{code:'P2003'});
  await prisma.syncEvent.update({where:{id:pending.id},data:{status:'ACCEPTED'}});
  assert.equal((await ack(a,session)).session!.status,'CLOSED');
@@ -172,10 +183,11 @@ test('own unresolved server events block drained acknowledgement; registered dev
 
 test('recebimentos parciais por três meios integram caixa central e reenvio não duplica',async()=>{
  const session=await open(a,1000);
+ const sale=await fiadoSale();
  for(const [method,amount] of [['dinheiro',101],['pix',203],['cartao',307]] as const){
-  const uuid=randomUUID();const payload={type:'recebimento_fiado',amountCents:amount,paymentMethod:method};
-  assert.equal((await push(a,session.uuid,'cashMovement',payload,uuid)).outcome,'accepted');
-  assert.equal((await push(a,session.uuid,'cashMovement',payload,uuid)).outcome,'duplicate');
+  const uuid=randomUUID(),cashId=randomUUID();
+  assert.equal((await pushFiado(session.uuid,sale.localUuid,method,amount,uuid,cashId)).outcome,'accepted');
+  assert.equal((await pushFiado(session.uuid,sale.localUuid,method,amount,uuid,cashId)).outcome,'duplicate');
  }
  const events=await prisma.cashEvent.findMany({where:{companyId,cashSessionId:session.id,eventType:'recebimento_fiado'}});
  assert.equal(events.length,3);
@@ -216,6 +228,76 @@ test('pagamento de venda exige sales.create',async()=>{
  const unauthorized={...a,membership:{...a.membership,role:'OPERATOR',permissions:[]}};
  const forged=await push(unauthorized,session.uuid,'payment',{saleUuid,amountCents:100,paymentMethod:'dinheiro'});
  assert.equal(forged.outcome,'rejected');
+});
+
+test('recebimento de fiado materializa dívida, financeiro e caixa uma vez',async()=>{
+ const session=await open();
+ const customer=await prisma.customer.create({data:{companyId,localUuid:randomUUID(),name:'Cliente fiado'}});
+ const saleUuid=randomUUID();
+ const sale=await prisma.sale.create({data:{companyId,customerId:customer.id,localUuid:saleUuid,paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:1000,totalCostCents:0,soldAt:new Date()}});
+ const paymentUuid=randomUUID(),cashMovementUuid=randomUUID();
+ const payload={paymentUuid,saleUuid,cashMovementUuid,amountCents:400,appliedCents:400,creditGeneratedCents:0,paymentMethod:'dinheiro'};
+ const unauthorized={...a,membership:{...a.membership,role:'OPERATOR',permissions:[]}};
+ assert.equal((await push(unauthorized,session.uuid,'fiadoReceipt',payload,paymentUuid)).outcome,'rejected');
+ const decimal=await push(a,session.uuid,'fiadoReceipt',{...payload,amountCents:400.5},paymentUuid);
+ assert.equal(decimal.outcome,'rejected');
+ const forged=await push(a,session.uuid,'cashMovement',{type:'recebimento_fiado',amountCents:400,paymentMethod:'dinheiro'},randomUUID());
+ assert.equal(forged.outcome,'conflict');
+ assert.equal(forged.code,'FIADO_RECEIPT_RECONCILIATION_REQUIRED');
+ const first=await push(a,session.uuid,'fiadoReceipt',payload,paymentUuid);
+ assert.equal(first.outcome,'accepted');
+ assert.equal((await push(a,session.uuid,'fiadoReceipt',payload,paymentUuid)).outcome,'duplicate');
+ assert.equal(await prisma.fiadoPayment.count({where:{companyId,saleId:sale.id}}),1);
+ assert.equal(await prisma.financialEvent.count({where:{companyId,localUuid:paymentUuid,eventType:'fiado_payment'}}),1);
+ assert.equal(await prisma.cashEvent.count({where:{companyId,localUuid:cashMovementUuid,eventType:'recebimento_fiado'}}),1);
+ assert.equal((await service.get(a)).session!.expectedBalanceCents,1400);
+ const excessId=randomUUID();
+ const excess=await push(a,session.uuid,'fiadoReceipt',{...payload,paymentUuid:excessId,cashMovementUuid:randomUUID(),amountCents:601,appliedCents:601},excessId);
+ assert.equal(excess.outcome,'conflict');
+ assert.equal(excess.code,'FIADO_PAYMENT_EXCEEDS_BALANCE');
+});
+
+test('aparelhos concorrentes preservam pagamento local e sinalizam excesso central',async()=>{
+ const session=await open();await service.join(b,session.uuid,{requestId:randomUUID()});
+ const sale=await fiadoSale();
+ const make=(context:AppContext)=>{const paymentUuid=randomUUID();return push(context,session.uuid,'fiadoReceipt',{paymentUuid,saleUuid:sale.localUuid,cashMovementUuid:randomUUID(),amountCents:600,appliedCents:600,creditGeneratedCents:0,paymentMethod:'pix'},paymentUuid)};
+ const results=await Promise.all([make(a),make(b)]);
+ assert.deepEqual(results.map(item=>item.outcome).sort(),['accepted','conflict']);
+ assert.equal(results.find(item=>item.outcome==='conflict')?.code,'FIADO_PAYMENT_EXCEEDS_BALANCE');
+ const sum=await prisma.fiadoPayment.aggregate({where:{companyId,saleId:sale.id},_sum:{amountCents:true}});
+ assert.equal(sum._sum.amountCents,600);
+});
+
+test('caminho financeiro legado não cria fiado sem pagamento correspondente',async()=>{
+ const sale=await fiadoSale();
+ await assert.rejects(new FinancialEventsService().create(companyId,{saleId:sale.id,fiadoId:null,localUuid:randomUUID(),eventType:'fiado_payment',amountCents:10,paymentType:'pix',metadata:null,createdAt:new Date().toISOString()}),{code:'FIADO_PAYMENT_PROOF_REQUIRED'});
+ assert.equal(await prisma.financialEvent.count({where:{companyId,saleId:sale.id,eventType:'fiado_payment'}}),0);
+});
+
+test('historico ambiguo e excedente autorizado não geram efeitos por suposição',async()=>{
+ const session=await open(),sale=await fiadoSale();
+ await prisma.financialEvent.create({data:{companyId,saleId:sale.id,localUuid:randomUUID(),eventType:'fiado_payment',amountCents:100,paymentType:'pix',createdAt:new Date()}});
+ const id=randomUUID();
+ const ambiguous=await push(a,session.uuid,'fiadoReceipt',{paymentUuid:id,saleUuid:sale.localUuid,cashMovementUuid:randomUUID(),amountCents:100,appliedCents:100,creditGeneratedCents:0,paymentMethod:'pix'},id);
+ assert.equal(ambiguous.outcome,'conflict');assert.equal(ambiguous.code,'FIADO_LEGACY_RECONCILIATION_REQUIRED');
+ const other=await fiadoSale(),overId=randomUUID();
+ const over=await push(a,session.uuid,'fiadoReceipt',{paymentUuid:overId,saleUuid:other.localUuid,cashMovementUuid:randomUUID(),amountCents:1100,appliedCents:1000,creditGeneratedCents:100,overpaymentAuthorized:true,paymentMethod:'dinheiro'},overId);
+ assert.equal(over.outcome,'conflict');assert.equal(over.code,'FIADO_CREDIT_RECONCILIATION_REQUIRED');
+ assert.equal(await prisma.fiadoPayment.count({where:{companyId,saleId:{in:[sale.id,other.id]}}}),0);
+});
+
+test('interrupção da transação desfaz os três efeitos e permite reenvio',async()=>{
+ const session=await open(),sale=await fiadoSale(),paymentUuid=randomUUID(),cashId=randomUUID();
+ const payload={cashWorkspaceVersion:3,cashSessionUuid:session.uuid,paymentUuid,saleUuid:sale.localUuid,cashMovementUuid:cashId,amountCents:100,appliedCents:100,creditGeneratedCents:0,paymentMethod:'dinheiro'};
+ await assert.rejects(prisma.$transaction(async tx=>{
+  const result=await materializer.materialize({tx,context:a,event:{eventId:paymentUuid,entity:'fiadoReceipt',operation:'create',entityLocalId:paymentUuid,occurredAt:new Date().toISOString()},payload} as any);
+  assert.equal(result.outcome,'accepted');
+  throw new Error('interrupcao simulada');
+ }),/interrupcao simulada/);
+ assert.equal(await prisma.fiadoPayment.count({where:{companyId,localUuid:paymentUuid}}),0);
+ assert.equal(await prisma.financialEvent.count({where:{companyId,localUuid:paymentUuid}}),0);
+ assert.equal(await prisma.cashEvent.count({where:{companyId,localUuid:cashId}}),0);
+ assert.equal((await push(a,session.uuid,'fiadoReceipt',payload,paymentUuid)).outcome,'accepted');
 });
 
 test('pagamento não pode exceder valor comprovado da venda',async()=>{

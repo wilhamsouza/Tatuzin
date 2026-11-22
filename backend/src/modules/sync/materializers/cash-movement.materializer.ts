@@ -64,6 +64,10 @@ export class CashMovementMaterializer {
       if (requestedSession == null && this.hasSessionReference(input)) {
         return { outcome: 'conflict', code: 'CASH_SESSION_NOT_FOUND', message: 'Sessao de caixa nao encontrada nesta empresa.' };
       }
+      if (requestedSession?.workspaceVersion === 3 && existing.eventType === 'recebimento_fiado') {
+        const links = await input.tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "CashPaymentLink" WHERE "companyId"=${input.context.company.id} AND "cashEventId"=${existing.id}`;
+        if (links.length !== 1) return {outcome:'conflict',code:'FIADO_RECEIPT_RECONCILIATION_REQUIRED',message:'Movimento historico exige conciliacao do recebimento.'};
+      }
       const requestedType = firstString(input.payload, ['eventType', 'type']) ?? 'cashMovement';
       if (existing.amountCents !== firstInt(input.payload, ['amountCents', 'amount']) ||
           existing.eventType !== requestedType ||
@@ -86,6 +90,9 @@ export class CashMovementMaterializer {
     const cashSession = await this.findCashSession(input);
     if (cashSession == null && this.hasSessionReference(input)) {
       return { outcome: 'conflict', code: 'CASH_SESSION_NOT_FOUND', message: 'Sessao de caixa nao encontrada nesta empresa.' };
+    }
+    if (cashSession?.workspaceVersion === 3 && firstString(input.payload, ['eventType', 'type']) === 'recebimento_fiado') {
+      return {outcome:'conflict',code:'FIADO_RECEIPT_RECONCILIATION_REQUIRED',message:'Recebimento exige evento financeiro vinculado.'};
     }
     const verifiedSale = await this.verifiedSalePayment(input, cashSession, amountCents);
     if (verifiedSale.result != null) return verifiedSale.result;

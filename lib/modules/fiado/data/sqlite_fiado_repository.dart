@@ -5,6 +5,8 @@ import '../../../app/core/database/table_names.dart';
 import '../../../app/core/errors/app_exceptions.dart';
 import '../../../app/core/sync/sqlite_sync_metadata_repository.dart';
 import '../../../app/core/sync/sqlite_sync_queue_repository.dart';
+import '../../../app/core/sync/sqlite_operational_sync_queue_repository.dart';
+import '../../../app/core/sync/operational_sync_event.dart';
 import '../../../app/core/sync/sync_feature_keys.dart';
 import '../../../app/core/sync/sync_queue_operation.dart';
 import '../../../app/core/sync/sync_status.dart';
@@ -100,7 +102,8 @@ class SqliteFiadoRepository implements FiadoRepository {
           f.*,
           c.saldo_devedor_centavos AS cliente_saldo_devedor_centavos,
           c.nome AS cliente_nome,
-          v.numero_cupom AS numero_cupom
+          v.numero_cupom AS numero_cupom,
+          v.uuid AS venda_uuid
         FROM ${TableNames.fiado} f
         INNER JOIN ${TableNames.clientes} c ON c.id = f.cliente_id
         INNER JOIN ${TableNames.vendas} v ON v.id = f.venda_id
@@ -175,6 +178,7 @@ class SqliteFiadoRepository implements FiadoRepository {
         description:
             'Recebimento do fiado ${fiadoRow['numero_cupom']} de ${fiadoRow['cliente_nome']}',
         paymentMethod: input.paymentMethod,
+        enqueueFiadoMovement: false,
       );
 
       await _registerCashEventForSync(
@@ -200,6 +204,39 @@ class SqliteFiadoRepository implements FiadoRepository {
         ),
         'caixa_movimento_id': cashMovement.id,
       });
+
+      // One durable event carries the debt receipt and cash identity together.
+      // It is inserted in the same SQLite transaction as all local effects.
+      final enqueued =
+          await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+            txn,
+            event: OperationalSyncEvent(
+              eventId: paymentUuid,
+              feature: 'pdv',
+              entity: 'fiadoReceipt',
+              operation: 'create',
+              entityLocalId: paymentUuid,
+              occurredAt: now,
+              payload: {
+                'paymentUuid': paymentUuid,
+                'saleUuid': fiadoRow['venda_uuid'],
+                'cashMovementUuid': cashMovement.uuid,
+                'cashSessionUuid': cashMovement.sessionUuid,
+                'amountCents': input.amountCents,
+                'appliedCents': appliedPaymentCents,
+                'creditGeneratedCents': overpaymentCents > 0
+                    ? overpaymentCents
+                    : 0,
+                'overpaymentAuthorized': input.convertOverpaymentToCredit,
+                'paymentMethod': input.paymentMethod.dbValue,
+              },
+            ),
+          );
+      if (!enqueued) {
+        throw const ValidationException(
+          'Nao foi possivel registrar a sincronizacao do recebimento.',
+        );
+      }
 
       await txn.update(
         TableNames.fiado,

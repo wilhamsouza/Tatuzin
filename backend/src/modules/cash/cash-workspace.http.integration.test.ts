@@ -64,6 +64,30 @@ before(async () => {
   server = createApp().listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 });
+
+test('HTTP sincroniza recebimento de fiado e reenvio sem duplicacao', async () => {
+  const who=await actor();
+  const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:100});
+  const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente do fiado'}});
+  const saleUuid=randomUUID();
+  const paymentUuid=randomUUID(),cashMovementUuid=randomUUID();
+  const event={eventId:paymentUuid,feature:'pdv',entity:'fiadoReceipt',operation:'create',entityLocalId:paymentUuid,occurredAt:new Date().toISOString(),payload:{paymentUuid,saleUuid,cashMovementUuid,cashSessionUuid:opened.session.uuid,cashWorkspaceVersion:3,cashEmployeeId:who.userId,amountCents:400,appliedCents:400,creditGeneratedCents:0,paymentMethod:'dinheiro',_sync:{eventId:paymentUuid,entityLocalId:paymentUuid,idempotencyKey:paymentUuid}}};
+  const deferred=await call(who,'POST','/sync/push',{protocolVersion:2,events:[event]},202);
+  assert.equal(deferred.pending.length,1,JSON.stringify(deferred));
+  assert.equal(deferred.accepted.length,0);
+  assert.equal(await prisma.fiadoPayment.count({where:{companyId:who.companyId,localUuid:paymentUuid}}),0);
+  const sale=await prisma.sale.create({data:{companyId:who.companyId,customerId:customer.id,localUuid:saleUuid,paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:1000,totalCostCents:0,soldAt:new Date()}});
+  const first=await call(who,'POST','/sync/push',{protocolVersion:2,events:[event]},202);
+  assert.equal(first.accepted.length,1,JSON.stringify(first));
+  const retry=await call(who,'POST','/sync/push',{protocolVersion:2,events:[event]},202);
+  assert.equal(retry.duplicates.length,1,JSON.stringify(retry));
+  assert.equal(await prisma.fiadoPayment.count({where:{companyId:who.companyId,saleId:sale.id}}),1);
+  const paid=await prisma.fiadoPayment.aggregate({where:{companyId:who.companyId,saleId:sale.id},_sum:{amountCents:true}});
+  assert.equal(sale.totalAmountCents-(paid._sum.amountCents??0),600);
+  assert.equal(await prisma.financialEvent.count({where:{companyId:who.companyId,localUuid:paymentUuid}}),1);
+  assert.equal(await prisma.cashEvent.count({where:{companyId:who.companyId,localUuid:cashMovementUuid}}),1);
+  assert.equal((await call(who,'GET','/app/cash/workspace')).session.expectedBalanceCents,500);
+});
 after(async () => {
   await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
   await prisma.company.deleteMany({where:{id:{in:companies}}});

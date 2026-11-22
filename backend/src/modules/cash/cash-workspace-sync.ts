@@ -37,6 +37,14 @@ export async function guardCashWorkspaceWrite(input:SyncMaterializerInput):Promi
   return {session,result:{outcome:'duplicate',entityServerId:session.id}};
  }
  if(session.status==='closed'){
+  if(event.entity==='fiadoReceipt'){
+   const receiptUuid=firstString(payload,['paymentUuid']);
+   const existing=receiptUuid&&await tx.fiadoPayment.findUnique({where:{companyId_localUuid:{companyId:context.company.id,localUuid:receiptUuid}}});
+   // The receipt materializer verifies the full immutable link before it can
+   // acknowledge a replay; a new receipt can never enter a closed session.
+   if(existing)return {session,result:null};
+   return rejected('CASH_WORKSPACE_CLOSED','Caixa V3 concluido; novos recebimentos exigem novo caixa.');
+  }
   // Exact existing immutable domain records may replay after final closure.
   const fields=event.entity==='cashMovement'?['localMovementUuid','movementUuid','uuid','localUuid','localId','id']:['uuid','localUuid','saleUuid','paymentUuid','paymentLocalId','receiptUuid','receiptLocalId','localId','id'];
   const localUuid=domainIdentityFor(event,payload,fields,{preferIdempotencyKey:true});
@@ -50,7 +58,7 @@ export async function guardCashWorkspaceWrite(input:SyncMaterializerInput):Promi
         existing.amountCents!==firstInt(payload,['amountCents','amount']) ||
         existing.paymentMethod!==firstString(payload,['paymentMethod']))
       return rejected('CASH_MOVEMENT_IDENTITY_CONFLICT','Movimento reenviado diverge do original.');
-     if(requestedType==='venda'){
+     if(requestedType==='venda'||requestedType==='recebimento_fiado'){
       const links=await tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "CashPaymentLink" WHERE "companyId" = ${context.company.id} AND "cashEventId" = ${existing.id}`;
       if(links.length===0)return rejected('CASH_PAYMENT_PROOF_REQUIRED','Movimento antigo exige reconciliacao.');
      }

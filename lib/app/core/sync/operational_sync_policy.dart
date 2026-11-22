@@ -12,6 +12,7 @@ abstract final class OperationalSyncPolicy {
     'saleCustomerLock',
     'saleItem',
     'payment',
+    'fiadoReceipt',
     'receipt',
     'stockReservation',
     'stockDeduction',

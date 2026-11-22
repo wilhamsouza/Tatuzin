@@ -33,7 +33,12 @@ export class FinancialEventsService {
   }
 
   async create(companyId: string, input: FinancialEventCreateInput) {
-    const existing = await prisma.financialEvent.findFirst({
+    return prisma.$transaction(async (tx) => {
+    if (input.eventType === 'fiado_payment') {
+      if (!input.saleId) throw new AppError('Pagamento de fiado precisa de venda comprovada.', 409, 'FIADO_PAYMENT_PROOF_REQUIRED');
+      await tx.$queryRaw`SELECT "id" FROM "Sale" WHERE "companyId"=${companyId} AND "id"=${input.saleId} FOR UPDATE`;
+    }
+    const existing = await tx.financialEvent.findFirst({
       where: {
         companyId,
         localUuid: input.localUuid,
@@ -53,7 +58,7 @@ export class FinancialEventsService {
     }
 
     if (input.saleId != null) {
-      const sale = await prisma.sale.findFirst({
+      const sale = await tx.sale.findFirst({
         where: {
           id: input.saleId,
           companyId,
@@ -70,7 +75,14 @@ export class FinancialEventsService {
       }
     }
 
-    const event = await prisma.financialEvent.create({
+    if (input.eventType === 'fiado_payment') {
+      const receipt = await tx.fiadoPayment.findUnique({where:{companyId_localUuid:{companyId,localUuid:input.localUuid}}});
+      if (!receipt || receipt.saleId !== input.saleId || receipt.amountCents !== input.amountCents || receipt.paymentMethod !== input.paymentType) {
+        throw new AppError('Recebimento de fiado precisa de pagamento comprovado.', 409, 'FIADO_PAYMENT_PROOF_REQUIRED');
+      }
+    }
+
+    const event = await tx.financialEvent.create({
       data: {
         companyId,
         saleId: input.saleId,
@@ -87,6 +99,7 @@ export class FinancialEventsService {
     });
 
     return this.toDto(event);
+    });
   }
 
   private matches(existing: FinancialEvent, input: FinancialEventCreateInput) {

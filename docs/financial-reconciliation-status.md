@@ -28,4 +28,14 @@ O endpoint legado de recebimentos de fiado serializa pagamentos por venda e veri
 
 Quando um evento histórico de fiado aponta para a venda, mas não corresponde em identidade, valor e meio a um recebimento registrado, novos recebimentos pelo endpoint legado são bloqueados para revisão. Essa checagem não encontra eventos sem vínculo de venda e não substitui um protocolo transacional compartilhado entre as duas rotas.
 
+### Procedimento administrativo ainda necessário
+
+O recebimento operacional também mantém pagamentos e eventos históricos sem correspondência em conflito. A resolução deve apresentar, por empresa e venda, as identidades, valores, meios, datas e vínculos disponíveis, incluindo caixa e aparelho quando identificáveis. Proprietário ou administrador com permissão específica deverá registrar evidência, decisão e justificativa em auditoria imutável. Uma transação deverá validar novamente a revisão, criar somente vínculos sustentados pela evidência e reprocessar a pendência; mera marcação como revisado não pode alterar saldo nem liberar a operação. Casos sem evidência suficiente permanecem pendentes. Essa interface e sua API ainda não foram implementadas.
+
+### Novo recebimento operacional
+
+O evento `fiadoReceipt` registra pagamento, evento financeiro e movimento de caixa vinculados na mesma transação do servidor, para caixa V3 e sem excedente. O SQLite preserva o evento junto à alteração local da dívida. A ausência da venda central adia o evento; divergência de saldo gera conflito. Excedentes, mesmo quando explicitamente autorizados no aparelho, aguardam integração com o livro de haver. Dados de outros aparelhos ainda offline não são conhecidos pelo servidor; novos conflitos devem ser resolvidos sem apagar a operação local.
+
+APKs anteriores que enviam somente `cashMovement` para recebimento de fiado em caixa V3 passam a receber conflito explícito, pois esse evento não comprova qual dívida foi paga. A operação local deve ser preservada para revisão; não existe ainda conversão automática dos eventos antigos. O backend compatível precisa anteceder qualquer cliente que emita `fiadoReceipt`, e esse conjunto não está liberado para implantação.
+
 Pagamentos de vendas com uso ou geração de haver permanecem em conflito até que o livro central possa comprovar os efeitos, inclusive para sessões antigas e pagamentos sem sessão identificada. Isso é uma limitação intencional de compatibilidade: não significa que a venda ou o pagamento foram conciliados.

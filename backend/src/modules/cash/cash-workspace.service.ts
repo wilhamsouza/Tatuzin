@@ -153,7 +153,7 @@ export class CashWorkspaceService {
    if(closure.status==='SUPERSEDED'||closure.generation!==input.generation||closure.ledgerRevision!==input.revision||session.workspaceRevision!==input.revision)deny('Geracao da conferencia mudou. Atualize antes de confirmar sync.','CASH_CLOSURE_GENERATION_CONFLICT',409);
    if(closure.status==='REVIEW_REQUIRED')deny('Saldo mudou. Nova conferencia obrigatoria.','CASH_CLOSURE_REVIEW_REQUIRED',409);
    if(session.status!=='open')deny('Caixa ja concluido.','CASH_WORKSPACE_CLOSED',409);
-   const unresolved=await tx.syncEvent.count({where:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,status:{in:['PENDING','FAILED','CONFLICT']}}});
+   const unresolved=await tx.syncEvent.count({where:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,status:{in:['PENDING','FAILED','CONFLICT','REJECTED']}}});
    if(unresolved)deny('Aparelho possui eventos pendentes ou em conflito.','CASH_DEVICE_NOT_DRAINED',409);
    const expected=await cashWorkspaceExpected(tx,session);
    if(expected!==closure.expectedBalanceCents){await invalidateCashWorkspaceClosure(tx,session,false);return;}
