@@ -6,6 +6,53 @@ on:
   pull_request:
 
 jobs:
+  fiado-cross-stack:
+    name: Fiado SQLite and API integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cash_test
+          POSTGRES_PASSWORD: isolated-cash-test-only
+          POSTGRES_DB: tatuzin_cash_test
+        ports:
+          - 55442:5432
+        options: >-
+          --health-cmd "pg_isready -U cash_test -d tatuzin_cash_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://cash_test:isolated-cash-test-only@127.0.0.1:55442/tatuzin_cash_test
+      JWT_SECRET: ci_fiado_disposable_secret_only
+      APP_ENV: ci
+      NODE_ENV: test
+      RUN_INTEGRATION_TESTS: 'true'
+      TATUZIN_RUN_CROSS_STACK: 'true'
+      FLUTTER_BIN: flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: npm ci
+        working-directory: backend
+      - run: npm run prisma:deploy
+        working-directory: backend
+      - run: npm run prisma:generate
+        working-directory: backend
+      - run: ./node_modules/.bin/tsx --test --test-concurrency=1 src/modules/cash/cash-workspace.http.integration.test.ts
+        working-directory: backend
+
   flutter:
     name: Flutter analyze and test
     runs-on: ubuntu-latest

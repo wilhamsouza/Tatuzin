@@ -5,6 +5,13 @@ import 'package:tatuzin/app/core/sync/operational_sync_remote_datasource.dart';
 import 'package:tatuzin/app/core/sync/sync_feature_keys.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:tatuzin/app/core/app_context/app_operational_context.dart';
+import 'package:tatuzin/app/core/config/app_environment.dart';
+import 'package:tatuzin/app/core/session/app_session.dart';
+import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
+import 'package:tatuzin/modules/fiado/data/sqlite_fiado_repository.dart';
+import 'package:tatuzin/modules/fiado/domain/entities/fiado_payment_input.dart';
+import 'package:tatuzin/modules/vendas/domain/entities/sale_enums.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -13,6 +20,169 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
   });
+
+  test('fiado remoto sem dívida local não é descartado', () async {
+    final app = _newIsolatedDatabase('fiado-missing');
+    addTearDown(() => _disposeIsolatedDatabase(app));
+    final applier = SqliteOperationalSyncProjectionApplier(
+      appDatabase: app,
+      companyRemoteId: 'company-1',
+    );
+    await expectLater(
+      applier.apply(
+        _change(
+          entity: 'fiadoReceipt',
+          eventId: 'missing-debt',
+          serverVersion: '1',
+          entityServerId: 'payment',
+          projection: {
+            'companyId': 'company-1',
+            'paymentUuid': 'payment',
+            'saleUuid': 'sale-absent',
+            'customerUuid': 'customer-absent',
+            'amountCents': 100,
+            'paymentMethod': 'pix',
+            'occurredAt': '2026-05-05T10:00:00Z',
+          },
+        ),
+      ),
+      throwsStateError,
+    );
+  });
+
+  test(
+    'pull de fiado preserva pagamento local pendente e é idempotente',
+    () async {
+      final app = _newIsolatedDatabase('fiado-pull');
+      addTearDown(() => _disposeIsolatedDatabase(app));
+      final db = await app.database;
+      const now = '2026-05-05T10:00:00.000Z';
+      final customer = await db.insert(TableNames.clientes, {
+        'uuid': 'cliente-1',
+        'nome': 'Cliente',
+        'saldo_devedor_centavos': 10000,
+        'criado_em': now,
+        'atualizado_em': now,
+      });
+      final sale = await db.insert(TableNames.vendas, {
+        'uuid': 'venda-1',
+        'cliente_id': customer,
+        'tipo_venda': 'fiado',
+        'forma_pagamento': 'fiado',
+        'status': 'ativa',
+        'valor_total_centavos': 10000,
+        'desconto_centavos': 0,
+        'acrescimo_centavos': 0,
+        'valor_final_centavos': 10000,
+        'numero_cupom': 'F-1',
+        'data_venda': now,
+      });
+      final debt = await db.insert(TableNames.fiado, {
+        'uuid': 'fiado-1',
+        'venda_id': sale,
+        'cliente_id': customer,
+        'valor_original_centavos': 10000,
+        'valor_aberto_centavos': 10000,
+        'vencimento': now,
+        'status': 'pendente',
+        'criado_em': now,
+        'atualizado_em': now,
+      });
+      await CashDatabaseSupport.ensureOpenSession(
+        db,
+        timestamp: DateTime.parse(now),
+      );
+      final repository = SqliteFiadoRepository(
+        app,
+        AppOperationalContext(
+          environment: const AppEnvironment.localDefault(),
+          session: AppSession.localDefault(),
+        ),
+      );
+      await repository.registerPayment(
+        FiadoPaymentInput(
+          fiadoId: debt,
+          amountCents: 3000,
+          paymentMethod: PaymentMethod.pix,
+        ),
+      );
+      final pending = await db.query(
+        TableNames.operationalSyncEvents,
+        where: 'entity = ?',
+        whereArgs: ['fiadoReceipt'],
+      );
+      expect(pending, hasLength(1));
+      final pendingUuid = pending.single['event_id'];
+      final applier = SqliteOperationalSyncProjectionApplier(
+        appDatabase: app,
+        companyRemoteId: 'company-1',
+      );
+      final change = _change(
+        entity: 'fiadoReceipt',
+        eventId: 'recebimento-a',
+        serverVersion: '1',
+        entityServerId: 'server-payment',
+        projection: {
+          'companyId': 'company-1',
+          'paymentUuid': 'recebimento-a',
+          'saleUuid': 'venda-1',
+          'customerUuid': 'cliente-1',
+          'amountCents': 4000,
+          'paymentMethod': 'dinheiro',
+          'occurredAt': now,
+        },
+      );
+      await applier.apply(change);
+      await applier.apply(change);
+      expect(
+        (await db.query(TableNames.fiado)).single['valor_aberto_centavos'],
+        3000,
+      );
+      expect(
+        (await db.query(TableNames.clientes)).single['saldo_devedor_centavos'],
+        3000,
+      );
+      final history = await db.query(TableNames.fiadoLancamentos);
+      expect(history, hasLength(2));
+      expect(
+        history.map((row) => row['uuid']),
+        containsAll([pendingUuid, 'recebimento-a']),
+      );
+      expect(
+        (await db.query(
+          TableNames.operationalSyncEvents,
+          where: 'event_id = ?',
+          whereArgs: [pendingUuid],
+        )).single['status'],
+        'pending',
+      );
+      await expectLater(
+        applier.apply(
+          _change(
+            entity: 'fiadoReceipt',
+            eventId: 'excesso',
+            serverVersion: '2',
+            entityServerId: 'excesso',
+            projection: {
+              'companyId': 'company-1',
+              'paymentUuid': 'excesso',
+              'saleUuid': 'venda-1',
+              'customerUuid': 'cliente-1',
+              'amountCents': 4000,
+              'paymentMethod': 'pix',
+              'occurredAt': now,
+            },
+          ),
+        ),
+        throwsStateError,
+      );
+      expect(
+        (await db.query(TableNames.fiado)).single['valor_aberto_centavos'],
+        3000,
+      );
+      expect(await db.query(TableNames.fiadoLancamentos), hasLength(2));
+    },
+  );
 
   test('device B aplica sale criada por device A via projection', () async {
     final appDatabase = _newIsolatedDatabase('sale');
@@ -195,7 +365,10 @@ void main() {
           eventId: 'payment-without-open-session',
           serverVersion: '14',
           entityServerId: 'payment-server-1',
-          payload: <String, dynamic>{'paymentMethod': 'pix', 'amountCents': 7000},
+          payload: <String, dynamic>{
+            'paymentMethod': 'pix',
+            'amountCents': 7000,
+          },
           projection: <String, dynamic>{
             'companyId': 'company-1',
             'entityServerId': 'payment-server-1',
@@ -330,45 +503,48 @@ void main() {
     expect(movements.single['valor_centavos'], 1500);
   });
 
-  test('cashMovement sem cashSessionId remoto nao derruba a materializacao', () async {
-    final appDatabase = _newIsolatedDatabase('cash-null-session');
-    addTearDown(() => _disposeIsolatedDatabase(appDatabase));
-    final db = await appDatabase.database;
-    final applier = SqliteOperationalSyncProjectionApplier(
-      appDatabase: appDatabase,
-    );
+  test(
+    'cashMovement sem cashSessionId remoto nao derruba a materializacao',
+    () async {
+      final appDatabase = _newIsolatedDatabase('cash-null-session');
+      addTearDown(() => _disposeIsolatedDatabase(appDatabase));
+      final db = await appDatabase.database;
+      final applier = SqliteOperationalSyncProjectionApplier(
+        appDatabase: appDatabase,
+      );
 
-    await applier.apply(
-      _change(
-        entity: 'cashMovement',
-        eventId: 'cash-movement-without-session',
-        serverVersion: '32',
-        entityServerId: 'cash-movement-server-2',
-        projection: <String, dynamic>{
-          'entityServerId': 'cash-movement-server-2',
-          'id': 'cash-movement-server-2',
-          'cashSessionId': null,
-          'type': 'venda',
-          'amountCents': 2200,
-          'reason': 'Movimento antigo sem sessao',
-          'createdAt': '2026-05-05T09:20:00.000Z',
-        },
-      ),
-    );
+      await applier.apply(
+        _change(
+          entity: 'cashMovement',
+          eventId: 'cash-movement-without-session',
+          serverVersion: '32',
+          entityServerId: 'cash-movement-server-2',
+          projection: <String, dynamic>{
+            'entityServerId': 'cash-movement-server-2',
+            'id': 'cash-movement-server-2',
+            'cashSessionId': null,
+            'type': 'venda',
+            'amountCents': 2200,
+            'reason': 'Movimento antigo sem sessao',
+            'createdAt': '2026-05-05T09:20:00.000Z',
+          },
+        ),
+      );
 
-    final movements = await db.query(TableNames.caixaMovimentos);
-    final syncRows = await db.query(
-      TableNames.syncRegistros,
-      where: 'feature_key = ? AND remote_id = ?',
-      whereArgs: const <Object?>[
-        SyncFeatureKeys.cashEvents,
-        'cash-movement-server-2',
-      ],
-    );
-    expect(movements, isEmpty);
-    expect(syncRows, hasLength(1));
-    expect(syncRows.single['local_id'], isNull);
-  });
+      final movements = await db.query(TableNames.caixaMovimentos);
+      final syncRows = await db.query(
+        TableNames.syncRegistros,
+        where: 'feature_key = ? AND remote_id = ?',
+        whereArgs: const <Object?>[
+          SyncFeatureKeys.cashEvents,
+          'cash-movement-server-2',
+        ],
+      );
+      expect(movements, isEmpty);
+      expect(syncRows, hasLength(1));
+      expect(syncRows.single['local_id'], isNull);
+    },
+  );
 
   test('stockDeduction altera estoque local e e idempotente', () async {
     final appDatabase = _newIsolatedDatabase('stock-deduction');

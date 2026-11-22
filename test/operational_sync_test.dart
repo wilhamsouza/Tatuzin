@@ -545,6 +545,37 @@ void main() {
   });
 
   group('OperationalSyncRunner', () {
+    test('recebimento sem projeção não avança cursor financeiro', () async {
+      final queue = _MemoryOperationalSyncQueueRepository();
+      final runner = OperationalSyncRunner(
+        queueRepository: queue,
+        remoteDataSource: _FakeOperationalSyncRemoteDataSource(
+          pullResponse: OperationalSyncPullResponse(
+            currentServerVersion: '5',
+            nextSinceVersion: '5',
+            hasMore: false,
+            usesProjectionContract: true,
+            events: [
+              _pulledChange(
+                entity: 'fiadoReceipt',
+                eventId: 'fiado-missing',
+                serverVersion: '5',
+                projectionWarning: 'PROJECTION_NOT_FOUND',
+              ),
+            ],
+          ),
+        ),
+        snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+          version: '0',
+        ),
+        shouldContinue: () => true,
+        onCacheSnapshotChanged: () {},
+      );
+      final result = await runner.run(retryOnly: false);
+      expect(result.pullFailed, isTrue);
+      expect(queue.checkpoint, '0');
+      expect(queue.lastPullError, contains('projeção'));
+    });
     test(
       'evento adiado permanece pendente e não conta como sincronizado',
       () async {

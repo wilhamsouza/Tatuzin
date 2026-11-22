@@ -9,6 +9,8 @@ import 'package:tatuzin/app/core/database/app_database.dart';
 import 'package:tatuzin/app/core/database/table_names.dart';
 import 'package:tatuzin/app/core/session/app_session.dart';
 import 'package:tatuzin/app/core/sync/sqlite_operational_sync_queue_repository.dart';
+import 'package:tatuzin/app/core/sync/operational_sync_projection_applier.dart';
+import 'package:tatuzin/app/core/sync/operational_sync_remote_datasource.dart';
 import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
 import 'package:tatuzin/modules/fiado/data/sqlite_fiado_repository.dart';
@@ -40,6 +42,46 @@ void main() {
       final db = await app.database;
       final now = DateTime.now();
       final iso = now.toIso8601String();
+      final secondIsolation = '$isolation-device-b';
+      final secondApp = AppDatabase.forIsolationKey(secondIsolation);
+      addTearDown(() async {
+        await secondApp.close();
+        await AppDatabase.deleteDatabaseForIsolationKeyForTesting(
+          secondIsolation,
+        );
+      });
+      final secondDb = await secondApp.database;
+      final customerB = await secondDb.insert(TableNames.clientes, {
+        'uuid': fixture['customerUuid'],
+        'nome': 'Cliente de teste',
+        'saldo_devedor_centavos': 10000,
+        'criado_em': iso,
+        'atualizado_em': iso,
+      });
+      final saleB = await secondDb.insert(TableNames.vendas, {
+        'uuid': fixture['saleUuid'],
+        'cliente_id': customerB,
+        'tipo_venda': 'fiado',
+        'forma_pagamento': 'fiado',
+        'status': 'ativa',
+        'valor_total_centavos': 10000,
+        'desconto_centavos': 0,
+        'acrescimo_centavos': 0,
+        'valor_final_centavos': 10000,
+        'numero_cupom': 'E2E',
+        'data_venda': iso,
+      });
+      await secondDb.insert(TableNames.fiado, {
+        'uuid': 'test-debt-b',
+        'venda_id': saleB,
+        'cliente_id': customerB,
+        'valor_original_centavos': 10000,
+        'valor_aberto_centavos': 10000,
+        'vencimento': iso,
+        'status': 'pendente',
+        'criado_em': iso,
+        'atualizado_em': iso,
+      });
       final sessionId = await CashDatabaseSupport.ensureOpenSession(
         db,
         timestamp: now,
@@ -215,15 +257,20 @@ void main() {
         ),
         1,
       );
-      final resumed = (await queue.listPending(limit: 50, retryOnly: false))
-          .singleWhere((entry) => entry.event.eventId == item.event.eventId);
+      final resumed = (await queue.listPending(
+        limit: 50,
+        retryOnly: false,
+      )).singleWhere((entry) => entry.event.eventId == item.event.eventId);
       expect(resumed.event.toJson(), event);
       final retry = await call(
         'POST',
         '/api/sync/push',
         fixture['token'] as String,
         fixture['client'] as String,
-        {'protocolVersion': 2, 'events': [resumed.event.toJson()]},
+        {
+          'protocolVersion': 2,
+          'events': [resumed.event.toJson()],
+        },
       );
       final duplicate =
           (retry['duplicates'] as List).single as Map<String, dynamic>;
@@ -240,6 +287,35 @@ void main() {
       expect(local.single['status'], 'duplicate');
       expect((await repository.fetchDetail(debt)).account.openCents, 6000);
       expect(await centralDebt(), 6000);
+      final pull = await call(
+        'GET',
+        '/api/sync/pull?sinceVersion=0&features=pdv',
+        fixture['secondToken'] as String,
+        fixture['secondClient'] as String,
+      );
+      final response = OperationalSyncPullResponse.fromJson(pull);
+      final remoteReceipt = response.changes.singleWhere(
+        (entry) => entry.entity == 'fiadoReceipt',
+      );
+      final applierB = SqliteOperationalSyncProjectionApplier(
+        appDatabase: secondApp,
+        companyRemoteId: fixture['companyId'] as String,
+      );
+      await applierB.apply(remoteReceipt);
+      await applierB.apply(remoteReceipt);
+      expect(
+        (await secondDb.query(
+          TableNames.fiado,
+        )).single['valor_aberto_centavos'],
+        6000,
+      );
+      expect(
+        (await secondDb.query(
+          TableNames.clientes,
+        )).single['saldo_devedor_centavos'],
+        6000,
+      );
+      expect(await secondDb.query(TableNames.fiadoLancamentos), hasLength(1));
       final dashboardAfter = await call(
         'GET',
         '/api/owner/dashboard/business',
