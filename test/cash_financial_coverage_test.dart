@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:tatuzin/app/core/errors/app_exceptions.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -219,9 +220,36 @@ void main() {
         expect(payload['cashMovementUuid'], isNotEmpty);
       }
 
-      await createSaleRepository(
-        db,
-      ).cancelSale(saleId: sale, reason: 'Cancelamento com três meios');
+      final sales = createSaleRepository(db);
+      Future<bool> cancel() async {
+        try {
+          await sales.cancelSale(
+            saleId: sale,
+            reason: 'Cancelamento com três meios',
+          );
+          return true;
+        } on ValidationException catch (error) {
+          expect(error.message, contains('ja foi cancelada'));
+          return false;
+        }
+      }
+
+      final attempts = await Future.wait([cancel(), cancel()]);
+      expect(attempts.where((applied) => applied), hasLength(1));
+      expect(await cancel(), false);
+      final history = await db.query(
+        TableNames.fiadoLancamentos,
+        where: 'fiado_id=?',
+        whereArgs: [fiado],
+      );
+      expect(
+        history.where((e) => e['tipo_lancamento'] == 'pagamento'),
+        hasLength(3),
+      );
+      expect(
+        history.where((e) => e['tipo_lancamento'] == 'cancelamento'),
+        hasLength(1),
+      );
       final after = await balance();
       expect(after['saldo_esperado_centavos'], 0);
       expect(after['total_recebimentos_fiado_centavos'], 0);

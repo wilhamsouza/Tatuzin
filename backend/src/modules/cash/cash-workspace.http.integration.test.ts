@@ -6,6 +6,7 @@ import { before, after, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import jwt from 'jsonwebtoken';
+import { SalesService } from '../sales/sales.service';
 import { createApp } from '../../app';
 import { env } from '../../config/env';
 import { prisma } from '../../database/prisma';
@@ -116,6 +117,18 @@ for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy 
   const sales=await prisma.sale.aggregate({where:{companyId:who.companyId,status:'active'},_sum:{totalAmountCents:true}});
   assert.equal(sales._sum.totalAmountCents,10000);
 });
+test('cancelamentos concorrentes e reenvio preservam a primeira data', async () => {
+  const {companyId} = await actor();
+  const sale = await prisma.sale.create({data:{companyId,localUuid:randomUUID(),
+    paymentType:'vista',paymentMethod:'pix',totalAmountCents:1000,totalCostCents:0,soldAt:new Date()}});
+  const cancel = (ms:number) => new SalesService().cancel(companyId,sale.id,{
+    localUuid:sale.localUuid,canceledAt:new Date(ms).toISOString()});
+  const now=Date.now();
+  const results=await Promise.all([cancel(now),cancel(now+1000)]);
+  assert.equal(results[0].canceledAt,results[1].canceledAt);
+  assert.equal((await cancel(now+2000)).canceledAt,results[0].canceledAt);
+});
+
 after(async () => {
   await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
   await prisma.company.deleteMany({where:{id:{in:companies}}});
