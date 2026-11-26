@@ -67,6 +67,7 @@ export type AppContextDevice = {
 };
 
 export type AppContext = {
+  originSessionId?: string;
   user: AppContextUser;
   company: AppContextCompany;
   membership: AppContextMembership;

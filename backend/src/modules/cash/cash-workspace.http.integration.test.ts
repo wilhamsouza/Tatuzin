@@ -6,6 +6,7 @@ import { before, after, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import jwt from 'jsonwebtoken';
+import { AuthSessionService } from '../auth/auth-session.service';
 import { SalesService } from '../sales/sales.service';
 import { createApp } from '../../app';
 import { env } from '../../config/env';
@@ -36,6 +37,17 @@ async function actor(companyId?: string, role: 'OWNER' | 'CASHIER' | 'SELLER' = 
   await prisma.companyDevice.create({data:{companyId,userId:user.id,clientInstanceId:client,deviceLabel:'Aparelho de teste',platform:'node-test',status:'ACTIVE'}});
   const token = jwt.sign({sub:user.id,companyId,membershipId:membership.id,membershipRole:membership.role,email:user.email,clientInstanceId:client,isPlatformAdmin:false},env.JWT_SECRET,{expiresIn:'15m'});
   return {userId:user.id,companyId,token,client};
+}
+async function withSession(who: Actor): Promise<Actor> {
+  const membership = await prisma.membership.findFirstOrThrow({
+    where: {companyId: who.companyId, userId: who.userId}, include: {user: true},
+  });
+  const session = await new AuthSessionService().createSession({
+    userId: who.userId, userEmail: membership.user.email, userIsPlatformAdmin: false,
+    companyId: who.companyId, membershipId: membership.id, membershipRole: membership.role,
+    licensePlan: 'pro', clientInput: {clientInstanceId: who.client, clientType: 'mobile_app'},
+  });
+  return {...who, token: session.accessToken};
 }
 async function anotherDevice(original: Actor): Promise<Actor> {
   const client = randomUUID();
@@ -95,8 +107,8 @@ test('HTTP sincroniza recebimento de fiado e reenvio sem duplicacao', async () =
 for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy ? 'recuperação histórica' : 'abertura v1'})`, {skip:process.env.TATUZIN_RUN_CROSS_STACK !== 'true',timeout:180_000}, async () => {
   const flutter=process.env.FLUTTER_BIN;
   assert.ok(flutter,'FLUTTER_BIN deve apontar para o Flutter de teste');
-  const who=await actor();
-  const second=await anotherDevice(who);
+  const who=await withSession(await actor());
+  const second=await withSession(await anotherDevice(who));
   const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0});
   const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente integrado'}});
   const fixture={base,legacy,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid};
@@ -117,6 +129,53 @@ for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy 
   const sales=await prisma.sale.aggregate({where:{companyId:who.companyId,status:'active'},_sum:{totalAmountCents:true}});
   assert.equal(sales._sum.totalAmountCents,10000);
 });
+test('recuperação exige a sessão original e isola os dados por empresa', async () => {
+  const legacyActor = await actor();
+  const origin = await withSession(legacyActor);
+  const otherDevice = await withSession(await anotherDevice(legacyActor));
+  const otherTenant = await withSession(await actor());
+  const customer = await prisma.customer.create({data: {
+    companyId: origin.companyId, localUuid: randomUUID(), name: 'Cliente histórico',
+  }});
+  const now = new Date().toISOString();
+  const saleUuid = randomUUID();
+  const noteUuid = randomUUID();
+  const originEventId = randomUUID();
+  const sale = {eventId: originEventId, feature: 'pdv', entity: 'sale', operation: 'create',
+    entityLocalId: saleUuid, occurredAt: now, payload: {uuid: saleUuid, customerUuid: customer.localUuid,
+      saleType: 'fiado', paymentMethod: 'fiado', finalCents: 10000, soldAt: now, receiptNumber: 'F-100'}};
+  const push = (who: Actor, event: Record<string,unknown>) =>
+    call(who, 'POST', '/sync/push', {protocolVersion: 2, events: [event]}, 202);
+  assert.equal((await push(origin, sale)).accepted.length, 1);
+  const evidence = {version: 1, localUuid: noteUuid, saleUuid, customerUuid: customer.localUuid,
+    openingUuid: randomUUID(), originalCents: 10000, openedAt: now, dueAt: now};
+  const source = await prisma.syncEvent.findFirstOrThrow({where: {companyId: origin.companyId, eventId: originEventId}});
+  assert.ok(source.originSessionId);
+  // Identical administrative evidence, including claimed source IDs, is insufficient by itself.
+  const recovery = () => ({eventId: randomUUID(), entity: 'fiadoNoteRecovery', feature: 'pdv',
+    operation: 'create', entityLocalId: noteUuid, occurredAt: now, payload: {
+      originEventId, fiadoNote: evidence, sourceDeviceId: source.deviceId, originSessionId: source.originSessionId}});
+  const replacement = await withSession(legacyActor);
+  for (const who of [legacyActor, otherDevice, otherTenant, replacement]) {
+    const attempt = recovery();
+    const result = await push(who, attempt);
+    assert.equal(result.conflicts[0]?.code, 'FIADO_OPENING_REVIEW_REQUIRED');
+    const audit = await prisma.syncEvent.findFirstOrThrow({where: {companyId: who.companyId, eventId: attempt.eventId}});
+    assert.equal(audit.userId, who.userId);
+    assert.equal(audit.status, 'CONFLICT');
+  }
+  // An origin recorded without a validated session cannot be upgraded by a later login.
+  const oldEventId = randomUUID(), oldSaleUuid = randomUUID();
+  const oldSale = {...sale, eventId: oldEventId, entityLocalId: oldSaleUuid, payload: {...sale.payload, uuid: oldSaleUuid, receiptNumber: 'F-101'}};
+  assert.equal((await push(legacyActor, oldSale)).accepted.length, 1);
+  const oldEvidence = recovery();
+  oldEvidence.payload.originEventId = oldEventId;
+  oldEvidence.payload.fiadoNote = {...evidence, saleUuid: oldSaleUuid};
+  assert.equal((await push(replacement, oldEvidence)).conflicts[0]?.code, 'FIADO_OPENING_REVIEW_REQUIRED');
+  assert.equal(await prisma.fiadoNote.count({where: {localUuid: noteUuid}}), 0);
+  assert.equal(await prisma.fiadoPayment.count({where: {companyId: origin.companyId}}), 0);
+});
+
 test('cancelamentos concorrentes e reenvio preservam a primeira data', async () => {
   const {companyId} = await actor();
   const sale = await prisma.sale.create({data:{companyId,localUuid:randomUUID(),

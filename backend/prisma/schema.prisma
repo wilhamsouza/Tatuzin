@@ -577,6 +577,7 @@ model CompanySyncState {
 }
 
 model SyncEvent {
+  originSessionId  String?
   id               String          @id @default(uuid())
   companyId        String
   deviceId         String

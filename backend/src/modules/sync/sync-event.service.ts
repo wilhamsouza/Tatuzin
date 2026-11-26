@@ -66,6 +66,7 @@ type PullSyncEvent = {
 };
 
 type StoredSyncEvent = {
+  originSessionId: string | null;
   userId: string;
   id: string;
   deviceId: string;
@@ -424,6 +425,7 @@ export class SyncEventService {
         if (materialized.outcome === "duplicate") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -456,6 +458,7 @@ export class SyncEventService {
         if (materialized.outcome === "rejected") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -491,6 +494,7 @@ export class SyncEventService {
         if (materialized.outcome === "deferred") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -527,6 +531,7 @@ export class SyncEventService {
           );
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -599,6 +604,7 @@ export class SyncEventService {
         );
         const syncEvent = await tx.syncEvent.create({
           data: {
+            originSessionId: context.originSessionId,
             companyId: context.company.id,
             deviceId: context.device.id,
             userId: context.user.id,
@@ -821,6 +827,7 @@ export class SyncEventService {
       event,
       payload,
       sourceDeviceId: stored.deviceId,
+      sourceSessionId: stored.originSessionId,
     });
 
     if (materialized.outcome === "deferred") {
@@ -1035,6 +1042,7 @@ export class SyncEventService {
       if (existing != null) return this.respondToExistingEvent(context, event, existing, tx);
       const syncEvent = await tx.syncEvent.create({
         data: {
+          originSessionId: context.originSessionId,
           companyId: context.company.id, deviceId: context.device.id, userId: context.user.id,
           eventId: event.eventId, feature: event.feature, entity: event.entity, operation: event.operation,
           entityLocalId: event.entityLocalId, entityServerId: event.entityServerId,

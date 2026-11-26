@@ -228,6 +228,7 @@ export class AppContextService {
       features: entitlements.features,
       limits: entitlements.limits,
       clientInstanceId,
+      originSessionId: auth.clientInstanceId === device.clientInstanceId ? auth.sessionId : undefined,
       tenantReady: true,
     };
   }

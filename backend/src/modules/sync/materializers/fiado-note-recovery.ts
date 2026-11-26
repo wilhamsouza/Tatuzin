@@ -11,6 +11,9 @@ export async function recoverFiadoOpening(input: SyncMaterializerInput): Promise
   const deviceId = input.sourceDeviceId ?? context.device.id;
   const conflict = { outcome: "conflict", code: "FIADO_OPENING_REVIEW_REQUIRED",
     message: "A abertura histórica requer conferência administrativa." } as const;
+  // Deferred materialization must retain the original session, including legacy nulls.
+  const sessionId = input.sourceSessionId === undefined ? context.originSessionId : input.sourceSessionId;
+  if (!sessionId) return conflict;
   const evidence = asRecord(payload.fiadoNote);
   if (evidence.companyId !== undefined && evidence.companyId !== companyId) return conflict;
   const parsed = fiadoNoteV1.safeParse({...evidence, companyId});
@@ -19,7 +22,7 @@ export async function recoverFiadoOpening(input: SyncMaterializerInput): Promise
   const {version, ...note} = parsed.data;
   const origin = await tx.syncEvent.findUnique({where: {companyId_deviceId_eventId:
     {companyId, deviceId, eventId: payload.originEventId}}});
-  if (!origin || origin.status !== "ACCEPTED" || !origin.entityServerId || origin.entity !== "sale" ||
+  if (!origin || origin.originSessionId !== sessionId || origin.status !== "ACCEPTED" || !origin.entityServerId || origin.entity !== "sale" ||
       origin.operation !== "create" || origin.entityLocalId !== note.saleUuid) return conflict;
   await tx.$queryRaw`SELECT "id" FROM "Sale" WHERE "companyId"=${companyId} AND "id"=${origin.entityServerId} FOR UPDATE`;
   const original = asRecord(origin.payload);
