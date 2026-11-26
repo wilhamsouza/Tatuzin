@@ -33,3 +33,4 @@ ALTER TABLE "FiadoNote" ADD CONSTRAINT "FiadoNote_companyId_saleId_fkey" FOREIGN
 -- AddForeignKey
 ALTER TABLE "FiadoNote" ADD CONSTRAINT "FiadoNote_companyId_customerUuid_fkey" FOREIGN KEY ("companyId", "customerUuid") REFERENCES "Customer"("companyId", "localUuid") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- Historical openings require verified source-device evidence; this migration only creates the schema.
