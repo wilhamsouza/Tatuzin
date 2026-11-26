@@ -1,3 +1,4 @@
+import { confirmedFiadoBalance } from '../../fiado/confirmed-fiado-balance';
 import { randomUUID } from 'node:crypto';
 import { firstInt, firstString } from './payload-utils';
 import { requireSyncPermission } from './sync-authorization';
@@ -54,12 +55,11 @@ export class FiadoReceiptMaterializer {
       }
       return {outcome:'conflict',code:'FIADO_RECEIPT_RECONCILIATION_REQUIRED',message:'Identidade ja utilizada ou recebimento historico incompleto; confira os registros.'};
     }
-    const ambiguous=await tx.$queryRaw<Array<{id:string}>>`SELECT e."id" FROM "FinancialEvent" e LEFT JOIN "FiadoPayment" p ON p."companyId"=e."companyId" AND p."localUuid"=e."localUuid" WHERE e."companyId"=${context.company.id} AND e."saleId"=${current.id} AND e."eventType"='fiado_payment' AND (p."id" IS NULL OR p."saleId"<>e."saleId" OR p."amountCents"<>e."amountCents" OR p."paymentMethod" IS DISTINCT FROM e."paymentType") LIMIT 1`;
-    if (ambiguous.length) return {outcome:'conflict',code:'FIADO_LEGACY_RECONCILIATION_REQUIRED',message:'Historico de fiado exige conferencia.'};
-    const orphan=await tx.$queryRaw<Array<{id:string}>>`SELECT p."id" FROM "FiadoPayment" p LEFT JOIN "FinancialEvent" e ON e."companyId"=p."companyId" AND e."localUuid"=p."localUuid" WHERE p."companyId"=${context.company.id} AND p."saleId"=${current.id} AND (e."id" IS NULL OR e."saleId"<>p."saleId" OR e."eventType"<>'fiado_payment' OR e."amountCents"<>p."amountCents" OR e."paymentType" IS DISTINCT FROM p."paymentMethod" OR NOT EXISTS (SELECT 1 FROM "CashPaymentLink" l JOIN "CashEvent" c ON c."companyId"=l."companyId" AND c."id"=l."cashEventId" WHERE l."companyId"=p."companyId" AND l."financialEventId"=e."id" AND c."eventType"='recebimento_fiado' AND c."amountCents"=p."amountCents" AND c."paymentMethod"=p."paymentMethod")) LIMIT 1`;
-    if (orphan.length) return {outcome:'conflict',code:'FIADO_LEGACY_RECONCILIATION_REQUIRED',message:'Pagamento historico exige conferencia.'};
-    const paid=await tx.fiadoPayment.aggregate({where:{companyId:context.company.id,saleId:current.id},_sum:{amountCents:true}});
-    if ((paid._sum.amountCents ?? 0) + applied > current.totalAmountCents) {
+    const remaining = await confirmedFiadoBalance(tx, context.company.id, current.id, current.totalAmountCents);
+    if (remaining === null) {
+      return {outcome:'conflict', code:'FIADO_LEGACY_RECONCILIATION_REQUIRED', message:'Histórico de fiado exige conferência.'};
+    }
+    if (applied > remaining) {
       return {outcome:'conflict',code:'FIADO_PAYMENT_EXCEEDS_BALANCE',message:'Pagamento excede o saldo central; revise a divergencia.'};
     }
     const occurredAt = new Date(event.occurredAt);

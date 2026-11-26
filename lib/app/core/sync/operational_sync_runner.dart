@@ -179,7 +179,9 @@ class OperationalSyncRunner {
           conflictCount++;
         }
         if (pending.any(
-          (item) => item.event.entity == 'saleCustomerAssignment',
+          (item) =>
+              item.event.entity == 'saleCustomerAssignment' ||
+              item.event.entity == 'fiadoReceipt',
         )) {
           _onCacheSnapshotChanged();
         }

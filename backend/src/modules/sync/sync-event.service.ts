@@ -1,3 +1,4 @@
+import { confirmedFiadoBalance } from '../fiado/confirmed-fiado-balance';
 import { isDeepStrictEqual } from 'node:util';
 import { setInventoryContext } from '../inventory/inventory-context';
 import { Prisma, SyncConflictStatus, SyncEventStatus } from "@prisma/client";
@@ -1376,7 +1377,13 @@ export class SyncEventService {
     });
     if (!payment || payment.sale.companyId !== companyId ||
         !payment.sale.customer || payment.sale.customer.companyId !== companyId) return null;
-    return { companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
+    const note = payment.sale.fiadoNotes[0];
+    return {
+      ...(note && payment.sale.status === "active" ? {
+        noteUuid: note.localUuid,
+        confirmedOpenCents: await confirmedFiadoBalance(prisma, companyId, payment.sale.id, note.originalCents),
+      } : {}),
+      companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
       saleUuid: payment.sale.fiadoNotes[0]?.saleUuid ?? payment.sale.localUuid, saleServerId: payment.sale.id,
       customerUuid: payment.sale.customer.localUuid, customerServerId: payment.sale.customer.id,
       amountCents: payment.amountCents, paymentMethod: payment.paymentMethod,
@@ -1580,6 +1587,7 @@ export class SyncEventService {
         version: 1, companyId, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
         localUuid: note.localUuid, openingUuid: note.openingUuid, dueAt: note.dueAt,
         openedAt: note.openedAt, originalCents: note.originalCents,
+        confirmedOpenCents: await confirmedFiadoBalance(prisma, companyId, sale.id, note.originalCents),
       }} : {}),
       entityServerId: sale.id,
       id: sale.id,

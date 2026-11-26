@@ -175,7 +175,9 @@ class _FiadoTile extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    AppFormatters.currencyFromCents(account.openCents),
+                    account.confirmedOpenCents == null
+                        ? 'Sem confirmação'
+                        : 'Confirmado: ${AppFormatters.currencyFromCents(account.confirmedOpenCents!)}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ],
@@ -202,7 +204,7 @@ class _FiadoTile extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                'Saldo em aberto: ${AppFormatters.currencyFromCents(account.openCents)}',
+                'Saldo local estimado: ${AppFormatters.currencyFromCents(account.openCents)}',
               ),
               const SizedBox(height: 4),
               Text(
@@ -239,7 +241,7 @@ class _FiadoTile extends StatelessWidget {
       case 'parcial':
         return 'Parcial';
       case 'quitado':
-        return 'Quitado';
+        return account.confirmedOpenCents == 0 ? 'Quitado' : 'Quitação local';
       case 'cancelado':
         return 'Cancelado';
       default:

@@ -4,6 +4,7 @@ import 'package:tatuzin/app/core/database/migrations.dart';
 import 'package:tatuzin/app/core/sync/operational_sync_projection_applier.dart';
 import 'package:tatuzin/app/core/sync/operational_sync_remote_datasource.dart';
 import 'package:tatuzin/app/core/sync/sync_feature_keys.dart';
+import 'package:tatuzin/app/core/sync/sqlite_operational_sync_queue_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tatuzin/app/core/app_context/app_operational_context.dart';
@@ -270,6 +271,22 @@ void main() {
         3000,
       );
       expect(await db.query(TableNames.fiadoLancamentos), hasLength(2));
+      // This pre-upgrade note has no confirmed central balance. A rejected
+      // local receipt leaves the estimate once, even on repeated responses.
+      final queue = SqliteOperationalSyncQueueRepository(app);
+      for (var retry = 0; retry < 2; retry++) {
+        await queue.markRejected(
+          eventId: pendingUuid as String,
+          code: 'FIADO_RECEIPT_INVALID',
+          message: 'Rejeitado',
+          processedAt: DateTime.parse(now),
+        );
+        final detail = await repository.fetchDetail(debt);
+        expect(detail.account.confirmedOpenCents, isNull);
+        expect(detail.account.openCents, 6000);
+        expect(detail.account.disputedCents, 3000);
+        expect(detail.account.pendingCents, 0);
+      }
     },
   );
 

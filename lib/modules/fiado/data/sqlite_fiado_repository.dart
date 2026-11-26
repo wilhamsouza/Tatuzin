@@ -38,6 +38,22 @@ class SqliteFiadoRepository implements FiadoRepository {
   final SqliteSyncMetadataRepository _syncMetadataRepository;
   final SqliteSyncQueueRepository _syncQueueRepository;
 
+  static const _receiptStatus = '''
+    CASE WHEN l.confirmed_by_pull=1 THEN 'accepted' ELSE e.status END
+  ''';
+  static const _receiptJoin =
+      '''
+    FROM ${TableNames.fiadoLancamentos} l LEFT JOIN ${TableNames.operationalSyncEvents} e
+      ON e.entity='fiadoReceipt' AND e.event_id=l.uuid
+  ''';
+  static const _queueTotals =
+      '''
+    (SELECT COALESCE(SUM(l.valor_centavos),0) $_receiptJoin WHERE l.fiado_id=f.id AND
+      ($_receiptStatus) IN ('pending','failed','pushing')) AS pending_cents,
+    (SELECT COALESCE(SUM(l.valor_centavos),0) $_receiptJoin WHERE l.fiado_id=f.id AND
+      ($_receiptStatus) IN ('rejected','conflict')) AS disputed_cents
+  ''';
+
   @override
   Future<FiadoDetail> fetchDetail(int fiadoId) async {
     final stopwatch = Stopwatch()..start();
@@ -50,7 +66,7 @@ class SqliteFiadoRepository implements FiadoRepository {
     final accountRows = await database.rawQuery(
       '''
       SELECT
-        f.*,
+        f.*, $_queueTotals,
         c.nome AS cliente_nome,
         v.numero_cupom AS numero_cupom
       FROM ${TableNames.fiado} f
@@ -70,11 +86,9 @@ class SqliteFiadoRepository implements FiadoRepository {
     }
 
     AppLogger.info('[FiadoSQLite] fetchDetail entries query started');
-    final entryRows = await database.query(
-      TableNames.fiadoLancamentos,
-      where: 'fiado_id = ?',
-      whereArgs: [fiadoId],
-      orderBy: 'data_lancamento DESC, id DESC',
+    final entryRows = await database.rawQuery(
+      'SELECT l.*, $_receiptStatus AS sync_status $_receiptJoin WHERE l.fiado_id=? ORDER BY l.data_lancamento DESC,l.id DESC',
+      [fiadoId],
     );
     AppLogger.info(
       '[FiadoSQLite] fetchDetail entries query finished: ${entryRows.length} rows | duration_ms=${stopwatch.elapsedMilliseconds}',
@@ -304,7 +318,7 @@ class SqliteFiadoRepository implements FiadoRepository {
     final args = <Object?>[];
     final buffer = StringBuffer('''
       SELECT
-        f.*,
+        f.*, $_queueTotals,
         c.nome AS cliente_nome,
         v.numero_cupom AS numero_cupom
       FROM ${TableNames.fiado} f
@@ -356,6 +370,11 @@ class SqliteFiadoRepository implements FiadoRepository {
       clientName: row['cliente_nome'] as String,
       originalCents: row['valor_original_centavos'] as int,
       openCents: row['valor_aberto_centavos'] as int,
+      confirmedOpenCents: row['status'] == 'cancelado'
+          ? null
+          : row['confirmed_open_cents'] as int?,
+      pendingCents: row['pending_cents'] as int,
+      disputedCents: row['disputed_cents'] as int,
       dueDate: DateTime.parse(row['vencimento'] as String),
       status: row['status'] as String,
       createdAt: DateTime.parse(row['criado_em'] as String),
@@ -374,6 +393,7 @@ class SqliteFiadoRepository implements FiadoRepository {
       uuid: row['uuid'] as String,
       fiadoId: row['fiado_id'] as int,
       clientId: row['cliente_id'] as int,
+      syncStatus: row['sync_status'] as String?,
       entryType: row['tipo_lancamento'] as String,
       amountCents: row['valor_centavos'] as int,
       registeredAt: DateTime.parse(row['data_lancamento'] as String),

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { prisma } from '../../database/prisma';
+import { confirmedFiadoBalance } from './confirmed-fiado-balance';
 import { FiadoPaymentsService } from './fiado-payments.service';
 
 const target = new URL(process.env.DATABASE_URL ?? 'postgresql://invalid/invalid');
@@ -61,7 +62,9 @@ after(async () => { await prisma.company.deleteMany({where:{id:{in:companies}}})
 (enabled ? test : test.skip)('evento financeiro histórico sem pagamento comprovado exige revisão', async () => {
   const customer=await prisma.customer.create({data:{companyId:companies[0],localUuid:randomUUID(),name:'Cliente histórico'}});
   const sale=await prisma.sale.create({data:{companyId:companies[0],customerId:customer.id,localUuid:randomUUID(),paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:500,totalCostCents:0,soldAt:new Date()}});
+  assert.equal(await confirmedFiadoBalance(prisma, companies[0], sale.id, 500), 500);
   await prisma.financialEvent.create({data:{companyId:companies[0],saleId:sale.id,localUuid:randomUUID(),eventType:'fiado_payment',amountCents:100,paymentType:'pix',createdAt:new Date()}});
+  assert.equal(await confirmedFiadoBalance(prisma, companies[0], sale.id, 500), null);
   await assert.rejects(service.create(companies[0],{...input(randomUUID(),100),saleId:sale.id}),{code:'FIADO_LEGACY_RECONCILIATION_REQUIRED'});
   assert.equal(await prisma.fiadoPayment.count({where:{companyId:companies[0],saleId:sale.id}}),0);
 });

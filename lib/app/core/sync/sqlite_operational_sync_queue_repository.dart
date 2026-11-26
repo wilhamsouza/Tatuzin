@@ -1,5 +1,6 @@
 import '../../../modules/caixa/data/cash_workspace_store.dart';
 import 'dart:convert';
+import '../../../modules/fiado/data/fiado_balance.dart';
 import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
@@ -733,7 +734,7 @@ class SqliteOperationalSyncQueueRepository
         next_retry_at = NULL,
         pushing_started_at = NULL,
         updated_at = ?
-      WHERE status = ? AND conflict_id IN ($placeholders)
+      WHERE status = ? AND entity <> 'fiadoReceipt' AND conflict_id IN ($placeholders)
       ''',
       <Object?>[
         OperationalSyncQueueStatus.duplicate.storageValue,
@@ -754,22 +755,38 @@ class SqliteOperationalSyncQueueRepository
     String? conflictId,
   }) async {
     final database = await _appDatabase.database;
-    await database.update(
-      TableNames.operationalSyncEvents,
-      {
-        'status': status.storageValue,
-        'server_version': serverVersion,
-        'error_code': errorCode,
-        'error_message': errorMessage,
-        'conflict_id': conflictId,
-        'next_retry_at': null,
-        'updated_at': processedAt.toIso8601String(),
-        'last_pushed_at': processedAt.toIso8601String(),
-        'pushing_started_at': null,
-      },
-      where: 'event_id = ?',
-      whereArgs: [eventId],
-    );
+    await database.transaction((txn) async {
+      await txn.update(
+        TableNames.operationalSyncEvents,
+        {
+          'status': status.storageValue,
+          'server_version': serverVersion,
+          'error_code': errorCode,
+          'error_message': errorMessage,
+          'conflict_id': conflictId,
+          'next_retry_at': null,
+          'updated_at': processedAt.toIso8601String(),
+          'last_pushed_at': processedAt.toIso8601String(),
+          'pushing_started_at': null,
+        },
+        where: 'event_id = ?',
+        whereArgs: [eventId],
+      );
+      if (status == OperationalSyncQueueStatus.conflict ||
+          status == OperationalSyncQueueStatus.rejected) {
+        final rows = await txn.rawQuery(
+          'SELECT l.fiado_id FROM ${TableNames.fiadoLancamentos} l JOIN ${TableNames.operationalSyncEvents} e ON e.event_id=l.uuid WHERE e.entity=? AND e.event_id=?',
+          ['fiadoReceipt', eventId],
+        );
+        if (rows.isNotEmpty) {
+          await refreshFiadoEstimate(
+            txn,
+            rows.single['fiado_id'] as int,
+            processedAt.toIso8601String(),
+          );
+        }
+      }
+    });
   }
 
   bool _isStalePushing(OperationalSyncQueueItem item, DateTime now) {

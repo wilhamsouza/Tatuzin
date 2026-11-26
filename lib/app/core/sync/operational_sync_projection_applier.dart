@@ -1,6 +1,7 @@
 import '../../../modules/caixa/data/cash_workspace_store.dart';
 import '../../../modules/caixa/data/cash_database_support.dart';
 import 'dart:convert';
+import '../../../modules/fiado/data/fiado_balance.dart';
 
 import 'package:sqflite/sqflite.dart';
 
@@ -251,7 +252,7 @@ class SqliteOperationalSyncProjectionApplier
     }
     final debts = await db.rawQuery(
       '''
-      SELECT f.id, f.cliente_id, f.valor_aberto_centavos, f.valor_original_centavos,
+      SELECT f.id, f.uuid, f.cliente_id, f.valor_aberto_centavos, f.valor_original_centavos,
              f.status, c.saldo_devedor_centavos
       FROM ${TableNames.fiado} f
       JOIN ${TableNames.vendas} v ON v.id = f.venda_id
@@ -266,6 +267,20 @@ class SqliteOperationalSyncProjectionApplier
       );
     }
     final debt = debts.single;
+    final central = projection['confirmedOpenCents'];
+    if (projection.containsKey('confirmedOpenCents') &&
+        (projection['noteUuid'] != debt['uuid'] ||
+            debt['status'] == 'cancelado')) {
+      throw StateError('Identidade ou situação da nota requer conferência.');
+    }
+    if (projection.containsKey('confirmedOpenCents') && central == null) {
+      await db.update(
+        TableNames.fiado,
+        {'confirmed_open_cents': null},
+        where: 'id = ?',
+        whereArgs: [debt['id']],
+      );
+    }
     final prior = await db.query(
       TableNames.fiadoLancamentos,
       where: 'uuid = ?',
@@ -284,13 +299,36 @@ class SqliteOperationalSyncProjectionApplier
           'Identidade do recebimento remoto diverge do histórico local.',
         );
       }
+      await db.update(
+        TableNames.fiadoLancamentos,
+        {'confirmed_by_pull': 1},
+        where: 'id=?',
+        whereArgs: [row['id']],
+      );
+      if (central != null) {
+        // A closed support conflict alone does not prove this receipt was posted.
+        await db.update(
+          TableNames.operationalSyncEvents,
+          {'status': 'duplicate'},
+          where:
+              "entity = 'fiadoReceipt' AND event_id = ? AND status IN ('conflict','rejected')",
+          whereArgs: [paymentUuid],
+        );
+        await refreshFiadoEstimate(
+          db,
+          debt['id'] as int,
+          occurredAt,
+          central: central,
+        );
+      }
       return;
     }
     final open = debt['valor_aberto_centavos'] as int;
     final customerDebt = debt['saldo_devedor_centavos'] as int;
-    if (!['pendente', 'parcial'].contains(debt['status']) ||
-        open < amount ||
-        customerDebt < amount) {
+    if (central == null &&
+        (!['pendente', 'parcial'].contains(debt['status']) ||
+            open < amount ||
+            customerDebt < amount)) {
       throw StateError(
         'Recebimento remoto diverge do saldo local; revise as operações pendentes.',
       );
@@ -299,6 +337,7 @@ class SqliteOperationalSyncProjectionApplier
     final appliedAt = DateTime.now().toIso8601String();
     await db.insert(TableNames.fiadoLancamentos, {
       'uuid': paymentUuid,
+      'confirmed_by_pull': 1,
       'fiado_id': debt['id'],
       'cliente_id': debt['cliente_id'],
       'tipo_lancamento': 'pagamento',
@@ -310,6 +349,15 @@ class SqliteOperationalSyncProjectionApplier
       ),
       'caixa_movimento_id': null,
     });
+    if (central != null) {
+      await refreshFiadoEstimate(
+        db,
+        debt['id'] as int,
+        occurredAt,
+        central: central,
+      );
+      return;
+    }
     await db.update(
       TableNames.fiado,
       {
@@ -823,6 +871,27 @@ class SqliteOperationalSyncProjectionApplier
         );
       }
       await _applyFiadoOpening(db, note, localId, saleClientId);
+      if (note.containsKey('confirmedOpenCents') &&
+          note['confirmedOpenCents'] == null) {
+        await db.update(
+          TableNames.fiado,
+          {'confirmed_open_cents': null},
+          where: 'venda_id = ?',
+          whereArgs: [localId],
+        );
+      } else if (note['confirmedOpenCents'] != null) {
+        final noteId = await _findIdByUuid(
+          db,
+          TableNames.fiado,
+          note['localUuid'] as String,
+        );
+        await refreshFiadoEstimate(
+          db,
+          noteId!,
+          createdAt,
+          central: note['confirmedOpenCents'],
+        );
+      }
     }
   }
 

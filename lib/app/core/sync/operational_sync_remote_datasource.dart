@@ -330,10 +330,12 @@ class OperationalSyncDiagnosticReport {
         'lastLocalErrorCode': lastLocalErrorCode,
       if (_notBlank(lastLocalErrorEntity))
         'lastLocalErrorEntity': lastLocalErrorEntity,
-      if (lastPushAt != null) 'lastPushAt': lastPushAt!.toIso8601String(),
-      if (lastPullAt != null) 'lastPullAt': lastPullAt!.toIso8601String(),
+      if (lastPushAt != null)
+        'lastPushAt': lastPushAt!.toUtc().toIso8601String(),
+      if (lastPullAt != null)
+        'lastPullAt': lastPullAt!.toUtc().toIso8601String(),
       if (lastSuccessfulSyncAt != null)
-        'lastSuccessfulSyncAt': lastSuccessfulSyncAt!.toIso8601String(),
+        'lastSuccessfulSyncAt': lastSuccessfulSyncAt!.toUtc().toIso8601String(),
       'safeDetails': safeDetails,
     };
   }

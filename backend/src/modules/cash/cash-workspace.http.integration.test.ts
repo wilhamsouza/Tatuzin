@@ -112,12 +112,7 @@ for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy 
   const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0});
   const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente integrado'}});
   const fixture={base,legacy,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid};
-  const output=await new Promise<{code:number|null;log:string}>((resolveResult,reject)=>{
-    const child=spawn(flutter,['test','--no-pub','test/fiado_cross_stack_test.dart'],{cwd:resolve(process.cwd(),'..'),env:{...process.env,TATUZIN_FIADO_TEST_FIXTURE:JSON.stringify(fixture)},stdio:['ignore','pipe','pipe']});
-    let log='';child.stdout.on('data',chunk=>{log+=chunk.toString();});child.stderr.on('data',chunk=>{log+=chunk.toString();});
-    child.on('error',reject);child.on('close',code=>resolveResult({code,log}));
-  });
-  assert.equal(output.code,0,output.log.slice(-12000));
+  await runFlutterFixture(flutter,'test/fiado_cross_stack_test.dart',fixture);
   const sale=await prisma.sale.findFirstOrThrow({where:{companyId:who.companyId}});
   const payments=await prisma.fiadoPayment.findMany({where:{companyId:who.companyId,saleId:sale.id}});
   assert.equal(payments.length,1);assert.equal(payments[0].amountCents,4000);
@@ -129,6 +124,69 @@ for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy 
   const sales=await prisma.sale.aggregate({where:{companyId:who.companyId,status:'active'},_sum:{totalAmountCents:true}});
   assert.equal(sales._sum.totalAmountCents,10000);
 });
+async function runFlutterFixture(flutter: string, file: string, fixture: Record<string, unknown>) {
+  const result = await new Promise<{code: number | null; log: string}>((done, reject) => {
+    const child = spawn(flutter, ['test', '--no-pub', file], {
+      cwd: resolve(process.cwd(), '..'),
+      env: {...process.env, TATUZIN_FIADO_TEST_FIXTURE: JSON.stringify(fixture)},
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let log = '';
+    child.stdout.on('data', chunk => { log += chunk.toString(); });
+    child.stderr.on('data', chunk => { log += chunk.toString(); });
+    child.on('error', reject);
+    child.on('close', code => done({code, log}));
+  });
+  assert.equal(result.code, 0, result.log.slice(-12000));
+}
+
+for (const order of ['A-first', 'B-first', 'parallel', 'conflict']) {
+  test(`duas filas SQLite, API e PostgreSQL: ${order}`, {
+    skip: process.env.TATUZIN_RUN_CROSS_STACK !== 'true', timeout: 180_000,
+  }, async () => {
+    const a = await withSession(await actor());
+    const b = await withSession(await anotherDevice(a));
+    const {companyId} = a;
+    const opened = await call(a, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
+    const joined = await call(b, 'POST', `/app/cash/sessions/${opened.session.uuid}/join`, {requestId: randomUUID()});
+    const customer = await prisma.customer.create({data: {companyId, localUuid: randomUUID(), name: 'Cliente concorrente'}});
+    const saleUuid = randomUUID();
+    const now = new Date().toISOString();
+    const saleEvent = {
+      eventId: randomUUID(), feature: 'pdv', entity: 'sale', operation: 'create', entityLocalId: saleUuid, occurredAt: now,
+      payload: {
+        uuid: saleUuid, customerUuid: customer.localUuid, saleType: 'fiado', paymentMethod: 'fiado',
+        finalCents: 10000, soldAt: now, receiptNumber: 'F-100',
+        fiadoNote: {
+          version: 1, companyId, saleUuid, customerUuid: customer.localUuid, localUuid: randomUUID(),
+          openingUuid: randomUUID(), originalCents: 10000, dueAt: now, openedAt: now,
+        },
+      },
+    };
+    const setup = await call(a, 'POST', '/sync/push', {protocolVersion: 2, events: [saleEvent]}, 202);
+    assert.equal(setup.accepted.length, 1);
+    assert.ok(process.env.FLUTTER_BIN);
+    await runFlutterFixture(process.env.FLUTTER_BIN, 'test/fiado_concurrent_sync_test.dart', {
+      base, order, devices: [{...a, workspace: opened}, {...b, workspace: joined}],
+    });
+
+    const expected = order === 'conflict' ? [7000] : [3000, 4000];
+    const payments = await prisma.fiadoPayment.findMany({where: {companyId}, orderBy: {amountCents: 'asc'}});
+    assert.deepEqual(payments.map(payment => payment.amountCents), expected);
+    assert.equal(10000 - payments.reduce((total, payment) => total + payment.amountCents, 0), 3000);
+    const financial = await prisma.financialEvent.findMany({where: {companyId, eventType: 'fiado_payment'}});
+    assert.deepEqual(financial.map(event => event.localUuid).sort(), payments.map(payment => payment.localUuid).sort());
+    assert.equal(await prisma.cashPaymentLink.count({where: {companyId}}), expected.length);
+    const cash = await prisma.cashEvent.findMany({where: {companyId, eventType: 'recebimento_fiado'}, orderBy: {amountCents: 'asc'}});
+    assert.deepEqual(cash.map(movement => movement.amountCents), expected);
+    assert.equal(await prisma.customerCreditEntry.count({where: {companyId}}), 0);
+    const conflicts = await prisma.syncEvent.count({where: {
+      companyId, entity: 'fiadoReceipt', status: 'CONFLICT', conflict: {code: 'FIADO_PAYMENT_EXCEEDS_BALANCE'},
+    }});
+    assert.equal(conflicts, order === 'conflict' ? 1 : 0);
+  });
+}
+
 test('recuperação exige a sessão original e isola os dados por empresa', async () => {
   const legacyActor = await actor();
   const origin = await withSession(legacyActor);
