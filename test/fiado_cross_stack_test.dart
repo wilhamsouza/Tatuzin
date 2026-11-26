@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:tatuzin/app/core/sync/app_snapshot_remote_datasource.dart';
+import 'package:tatuzin/modules/clientes/data/sqlite_client_repository.dart';
+import 'package:tatuzin/modules/clientes/data/models/remote_customer_record.dart';
 import 'support/sale_inventory_test_support.dart';
 import 'package:tatuzin/app/core/session/company_context.dart';
 import 'package:tatuzin/modules/vendas/domain/entities/checkout_input.dart';
@@ -55,13 +58,6 @@ void main() {
         );
       });
       final secondDb = await secondApp.database;
-      await secondDb.insert(TableNames.clientes, {
-        'uuid': fixture['customerUuid'],
-        'nome': 'Cliente de teste',
-        'saldo_devedor_centavos': 0,
-        'criado_em': iso,
-        'atualizado_em': iso,
-      });
       final sessionId = await CashDatabaseSupport.ensureOpenSession(
         db,
         timestamp: now,
@@ -201,6 +197,19 @@ void main() {
         saleResult['accepted'],
         hasLength(1),
         reason: saleResult.toString(),
+      );
+      final snapshot = AppSnapshotResponse.fromJson(
+        await call(
+          'GET',
+          '/api/app/snapshot?features=customers',
+          fixture['secondToken'] as String,
+          fixture['secondClient'] as String,
+        ),
+      );
+      await SqliteClientRepository(secondApp).upsertFromRemote(
+        RemoteCustomerRecord.fromJson(
+          snapshot.features['customers']!.items.single,
+        ),
       );
       final applierB = SqliteOperationalSyncProjectionApplier(
         appDatabase: secondApp,

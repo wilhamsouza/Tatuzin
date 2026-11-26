@@ -44,6 +44,103 @@ class SqliteOperationalSyncProjectionApplier
   final String? _companyRemoteId;
   final SqliteSyncMetadataRepository _syncMetadataRepository;
 
+  bool handlesFiado(OperationalSyncPulledEvent change) =>
+      change.entity == 'fiadoReceipt' ||
+      change.entity == 'fiadoNoteRecovery' ||
+      (change.entity == 'sale' &&
+          (change.projection?['saleType'] == 'fiado' ||
+              change.payload['saleType'] == 'fiado' ||
+              change.projection?.containsKey('fiadoNote') == true));
+
+  Future<void> _applyVerifiedFiado(OperationalSyncPulledEvent change) async {
+    if (change.projection == null)
+      throw StateError('Projeção de fiado indisponível.');
+    await apply(change);
+    if (change.entity != 'fiadoReceipt' &&
+        change.projection!['fiadoNote'] == null &&
+        change.projection!['status'] == 'active') {
+      final db = await _appDatabase.database;
+      final rows = await db.rawQuery(
+        'SELECT f.id FROM ${TableNames.fiado} f JOIN ${TableNames.vendas} v ON v.id=f.venda_id WHERE v.uuid=?',
+        [change.projection!['localUuid']],
+      );
+      if (rows.isEmpty)
+        throw StateError('Abertura histórica aguarda conferência na origem.');
+    }
+  }
+
+  Future<bool> applyOrDeferFiado(OperationalSyncPulledEvent change) async {
+    try {
+      await _applyVerifiedFiado(change);
+      return true;
+    } on StateError catch (error) {
+      if (_companyRemoteId == null || change.serverVersion == null) rethrow;
+      final db = await _appDatabase.database;
+      await db.insert('fiado_pull_pending', {
+        'company_id': _companyRemoteId,
+        'server_version': change.serverVersion,
+        'received_at': DateTime.now().toUtc().toIso8601String(),
+        'reason': error.message,
+        'event_json': jsonEncode(change.toJson()),
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      return false;
+    }
+  }
+
+  Future<int> retryPendingFiado(OperationalSyncRemoteDataSource remote) async {
+    final db = await _appDatabase.database;
+    final rows = await db.query(
+      'fiado_pull_pending',
+      where: 'company_id=? AND applied_at IS NULL',
+      whereArgs: [_companyRemoteId],
+      orderBy: 'last_attempt, CAST(server_version AS INTEGER)',
+      limit: 100,
+    );
+    var applied = 0;
+    for (final row in rows) {
+      var change = OperationalSyncPulledEvent.fromJson(
+        jsonDecode(row['event_json'] as String) as Map<String, dynamic>,
+      );
+      final version = row['server_version'] as String;
+      final now = DateTime.now().toUtc().toIso8601String();
+      final decision = <String, Object?>{'last_attempt': now};
+      try {
+        // A recovered historical sale or a missing receipt projection may have
+        // gained evidence since its envelope was first persisted.
+        if (change.projection == null || change.entity != 'fiadoReceipt') {
+          final page = await remote.pullChanges(
+            sinceVersion: (BigInt.parse(version) - BigInt.one).toString(),
+            features: [change.feature],
+            limit: 1,
+          );
+          final current = page.changes.firstOrNull;
+          if (current == null ||
+              current.eventId != change.eventId ||
+              current.serverVersion != version ||
+              current.entity != change.entity ||
+              current.entityServerId != change.entityServerId) {
+            throw StateError(
+              'Evento original ainda sem comprovação no servidor.',
+            );
+          }
+          change = current;
+        }
+        await _applyVerifiedFiado(change);
+        decision['applied_at'] = now;
+        applied++;
+      } on StateError catch (error) {
+        decision['reason'] = error.message;
+      }
+      await db.update(
+        'fiado_pull_pending',
+        decision,
+        where: 'company_id=? AND server_version=?',
+        whereArgs: [_companyRemoteId, version],
+      );
+    }
+    return applied;
+  }
+
   @override
   Future<void> apply(OperationalSyncPulledEvent change) async {
     if (!_isPdvLocalFirstEntity(change.entity)) {

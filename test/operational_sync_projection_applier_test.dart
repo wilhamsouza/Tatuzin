@@ -21,6 +21,88 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
+  test(
+    'recebimento antecipado sobrevive ao reinício e à repetição da abertura',
+    () async {
+      final app = _newIsolatedDatabase('fiado-inbox');
+      addTearDown(() => _disposeIsolatedDatabase(app));
+      const now = '2026-05-05T10:00:00';
+      SqliteOperationalSyncProjectionApplier applier() =>
+          SqliteOperationalSyncProjectionApplier(
+            appDatabase: app,
+            companyRemoteId: 'tenant',
+          );
+      final receipt = _change(
+        entity: 'fiadoReceipt',
+        eventId: 'receipt',
+        serverVersion: '1',
+        entityServerId: 'payment',
+        projection: {
+          'companyId': 'tenant',
+          'saleUuid': 'sale',
+          'customerUuid': 'customer',
+          'paymentUuid': 'payment',
+          'amountCents': 40,
+          'paymentMethod': 'pix',
+          'occurredAt': now,
+        },
+      );
+      expect(await applier().applyOrDeferFiado(receipt), isFalse);
+      await app.close();
+      final db = await app.database;
+      expect(await db.query('fiado_pull_pending'), hasLength(1));
+      await db.insert(TableNames.clientes, {
+        'uuid': 'customer',
+        'nome': 'Cliente',
+        'criado_em': now,
+        'atualizado_em': now,
+      });
+      final opening = _change(
+        entity: 'sale',
+        eventId: 'opening',
+        serverVersion: '2',
+        entityServerId: 'remote-sale',
+        projection: {
+          'localUuid': 'sale',
+          'companyId': 'tenant',
+          'customerId': 'remote-customer',
+          'status': 'active',
+          'saleType': 'fiado',
+          'paymentMethod': 'fiado',
+          'total': {'totalAmountCents': 100},
+          'fiadoNote': {
+            'version': 1,
+            'companyId': 'tenant',
+            'localUuid': 'note',
+            'openingUuid': 'entry',
+            'saleUuid': 'sale',
+            'customerUuid': 'customer',
+            'originalCents': 100,
+            'openedAt': now,
+            'dueAt': now,
+          },
+        },
+      );
+      await applier().apply(opening);
+      expect(await applier().retryPendingFiado(_NoNetwork()), 1);
+      await applier().apply(opening);
+      expect(await applier().retryPendingFiado(_NoNetwork()), 0);
+      expect(
+        (await db.query(TableNames.fiado)).single['valor_aberto_centavos'],
+        60,
+      );
+      expect(
+        (await db.query(TableNames.clientes)).single['saldo_devedor_centavos'],
+        60,
+      );
+      expect(await db.query(TableNames.fiadoLancamentos), hasLength(2));
+      expect(
+        (await db.query('fiado_pull_pending')).single['applied_at'],
+        isNotNull,
+      );
+    },
+  );
+
   test('fiado remoto sem dívida local não é descartado', () async {
     final app = _newIsolatedDatabase('fiado-missing');
     addTearDown(() => _disposeIsolatedDatabase(app));
@@ -665,3 +747,5 @@ Future<void> _seedProduct(
     'last_error_at': null,
   });
 }
+
+class _NoNetwork extends Fake implements OperationalSyncRemoteDataSource {}

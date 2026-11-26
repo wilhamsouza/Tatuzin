@@ -302,15 +302,11 @@ class OperationalSyncRunner {
 
     try {
       final checkpoint = await _queueRepository.readCheckpoint();
-      final pullOutcome = await _pullOperationalPages(checkpoint);
-      final status = await _remoteDataSource.getStatus();
-      if (pullOutcome.canFastForwardWithStatus &&
-          _isVersionAhead(
-            status.currentServerVersion,
-            pullOutcome.appliedCheckpoint,
-          )) {
-        await _queueRepository.saveCheckpoint(status.currentServerVersion);
-      }
+      await _pullOperationalPages(checkpoint);
+      final applier = _projectionApplier;
+      if (applier is SqliteOperationalSyncProjectionApplier &&
+          await applier.retryPendingFiado(_remoteDataSource) > 0)
+        _onCacheSnapshotChanged();
       await _queueRepository.recordPullSucceeded(completedAt: DateTime.now());
     } catch (error, stackTrace) {
       pullFailed = true;
@@ -551,12 +547,11 @@ class OperationalSyncRunner {
     return all;
   }
 
-  Future<_PullPagesOutcome> _pullOperationalPages(String checkpoint) async {
+  Future<void> _pullOperationalPages(String checkpoint) async {
     var sinceVersion = checkpoint;
     var safeCheckpoint = checkpoint;
     var pageCount = 0;
     var processedChanges = 0;
-    var pulledAnyChange = false;
 
     while (_shouldContinue()) {
       if (pageCount >= maxPullPagesPerRun) {
@@ -564,20 +559,14 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_page_limit_reached '
           'pages=$pageCount checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
       if (processedChanges >= maxPullChangesPerRun) {
         AppLogger.warn(
           '[OperationalSync] pull_change_limit_reached '
           'changes=$processedChanges checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       final pageStartingCheckpoint = safeCheckpoint;
@@ -595,13 +584,9 @@ class OperationalSyncRunner {
             'page=$pageCount checkpoint=$safeCheckpoint',
           );
         }
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          canFastForwardWithStatus: !pulledAnyChange && !pull.hasMore,
-        );
+        return;
       }
 
-      pulledAnyChange = true;
       final remainingChanges = maxPullChangesPerRun - processedChanges;
       final applyOutcome = await _applyPulledChanges(
         pull,
@@ -616,14 +601,11 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_change_limit_reached '
           'changes=$processedChanges checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       if (!pull.hasMore) {
-        return _PullPagesOutcome(appliedCheckpoint: safeCheckpoint);
+        return;
       }
 
       if (!_isVersionAhead(safeCheckpoint, pageStartingCheckpoint)) {
@@ -631,19 +613,13 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_page_non_advancing '
           'page=$pageCount checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       sinceVersion = safeCheckpoint;
     }
 
-    return _PullPagesOutcome(
-      appliedCheckpoint: safeCheckpoint,
-      reachedSafetyLimit: true,
-    );
+    return;
   }
 
   Future<_ApplyPulledChangesOutcome> _applyPulledChanges(
@@ -692,6 +668,14 @@ class OperationalSyncRunner {
         continue;
       }
 
+      final applier = _projectionApplier;
+      if (applier is SqliteOperationalSyncProjectionApplier &&
+          applier.handlesFiado(change)) {
+        if (await applier.applyOrDeferFiado(change)) _onCacheSnapshotChanged();
+        safeCheckpoint = changeVersion;
+        await _queueRepository.saveCheckpoint(safeCheckpoint);
+        continue;
+      }
       if (change.projection == null) {
         if (change.entity == 'fiadoReceipt') {
           throw StateError('Recebimento remoto sem projeção verificável.');
@@ -839,18 +823,6 @@ class _RefreshOutcome {
   final bool snapshotFailed;
   final String? lastPullError;
   final String? lastSnapshotError;
-}
-
-class _PullPagesOutcome {
-  const _PullPagesOutcome({
-    required this.appliedCheckpoint,
-    this.canFastForwardWithStatus = false,
-    this.reachedSafetyLimit = false,
-  });
-
-  final String appliedCheckpoint;
-  final bool canFastForwardWithStatus;
-  final bool reachedSafetyLimit;
 }
 
 class _ApplyPulledChangesOutcome {

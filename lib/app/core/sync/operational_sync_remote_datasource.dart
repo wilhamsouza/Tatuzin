@@ -161,6 +161,21 @@ class OperationalSyncPulledEvent {
   final Map<String, dynamic>? projection;
   final String? projectionWarning;
 
+  Map<String, dynamic> toJson() => {
+    'eventId': eventId,
+    'entity': entity,
+    'feature': feature,
+    'operation': operation,
+    'entityLocalId': entityLocalId,
+    'entityServerId': entityServerId,
+    'occurredAt': occurredAt.toIso8601String(),
+    'serverVersion': serverVersion,
+    'materializedAt': materializedAt?.toIso8601String(),
+    'payload': payload,
+    'projection': projection,
+    'projectionWarning': projectionWarning,
+  };
+
   bool get hasProjection => projection != null;
 
   factory OperationalSyncPulledEvent.fromJson(Map<String, dynamic> json) {
