@@ -19,6 +19,7 @@ import 'package:tatuzin_owner_web/src/core/network/owner_api_client.dart';
 import 'package:tatuzin_owner_web/src/core/network/owner_api_service.dart';
 import 'package:tatuzin_owner_web/src/features/company/presentation/owner_cash_policy_card.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_cash_report_page.dart';
+import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_fiado_conflict_dialog.dart';
 import 'package:tatuzin_owner_web/src/theme/owner_theme.dart';
 
 final session = <String, dynamic>{
@@ -132,6 +133,34 @@ class RecordingService extends OwnerApiService {
         authStorage: OwnerAuthStorage(),
       );
   final reviews = <Map<String, dynamic>>[];
+  final fiadoDecisions = <Map<String, dynamic>>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> getFiadoConflicts({
+    required bool resolved,
+  }) async => [
+    if (resolved == fiadoDecisions.isNotEmpty)
+      {
+        'id': 'contest-1',
+        'customer': {'name': 'Ana'},
+        'employee': {'name': 'Operador'},
+        'device': {'deviceLabel': 'Balcão'},
+        'cash': {'localUuid': 'caixa-1'},
+        'sale': {'noteUuid': 'nota-1', 'confirmedOpenCents': 3000},
+        'localReceipt': {'amountCents': 7000, 'paymentMethod': 'pix'},
+        if (resolved) 'resolution': fiadoDecisions.single,
+      },
+  ];
+
+  @override
+  Future<void> resolveFiadoConflict(
+    String id,
+    Map<String, dynamic> decision,
+  ) async {
+    expect(id, 'contest-1');
+    fiadoDecisions.add(decision);
+  }
+
   final policies = <bool>[];
   int? failure;
   @override
@@ -194,6 +223,44 @@ Widget app(
   ),
 );
 void main() {
+  testWidgets('painel registra devolução comprovada com valor integral', (
+    tester,
+  ) async {
+    final service = RecordingService();
+    await tester.pumpWidget(
+      MaterialApp(home: OwnerFiadoConflictDialog(service: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Entrada de dinheiro aguarda verificação.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Registrar conferência'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resultado verificado'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text('Valor integral devolvido fora deste caixa').last,
+    );
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Conferido no extrato do Pix');
+    await tester.enterText(fields.at(1), 'evidencia-1');
+    await tester.enterText(fields.at(2), 'comprovante-1');
+    await tester.tap(find.text('Registrar decisão'));
+    await tester.pumpAndSettle();
+    expect(service.fiadoDecisions.single, {
+      'requestId': 'contest-1',
+      'decision': 'REFUNDED_EXTERNALLY',
+      'reason': 'Conferido no extrato do Pix',
+      'evidenceReference': 'evidencia-1',
+      'refundReference': 'comprovante-1',
+      'refundedAmountCents': 7000,
+      'refundOutsideCashSession': true,
+    });
+    expect(find.text('Nenhum recebimento nesta situação.'), findsOneWidget);
+  });
+
   test('cash HTTP contracts use existing authorized owner endpoints', () async {
     SharedPreferences.setMockInitialValues({});
     final storage = OwnerAuthStorage();

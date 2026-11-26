@@ -449,6 +449,42 @@ class OwnerApiService {
     return OwnerReportsCatalog.fromMap(response);
   }
 
+  Future<List<Map<String, dynamic>>> getFiadoConflicts({
+    required bool resolved,
+  }) async {
+    final response = await _apiClient.getJson(
+      '/app/cash/fiado-conflicts',
+      accessToken: await _readRequiredToken(),
+      queryParameters: {'status': resolved ? 'RESOLVED' : 'OPEN'},
+    );
+    return (response['items'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
+  }
+
+  Future<void> resolveFiadoConflict(
+    String id,
+    Map<String, dynamic> decision,
+  ) async {
+    await _apiClient.postJson(
+      '/app/cash/fiado-conflicts/${Uri.encodeComponent(id)}/resolve',
+      accessToken: await _readRequiredToken(),
+      body: decision,
+    );
+  }
+
+  Future<void> closeCashExceptionally(
+    String uuid,
+    String closureId,
+    Map<String, dynamic> approval,
+  ) async {
+    await _apiClient.postJson(
+      '/app/cash/sessions/${Uri.encodeComponent(uuid)}/closure-requests/${Uri.encodeComponent(closureId)}/close-exceptionally',
+      accessToken: await _readRequiredToken(),
+      body: approval,
+    );
+  }
+
   Future<OwnerCashWorkspace> getCashWorkspace() async {
     final response = await _apiClient.getJson(
       '/owner/reports/cash-workspace',

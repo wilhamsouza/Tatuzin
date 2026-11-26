@@ -1815,6 +1815,9 @@ class OwnerCashSessionDetail {
     this.openingDetails = const {},
     this.openingAwaitingConfirmation,
     this.closingDetails = const {},
+    this.exceptionalClosure = const {},
+    this.legacyRecovery = const {},
+    this.financialConflicts = const [],
     this.divergenceReview = const {},
     this.divergenceReviewHistory = const [],
     this.canReview = false,
@@ -1830,6 +1833,9 @@ class OwnerCashSessionDetail {
   final Map<String, dynamic> openingDetails;
   final bool? openingAwaitingConfirmation;
   final Map<String, dynamic> closingDetails;
+  final Map<String, dynamic> exceptionalClosure;
+  final Map<String, dynamic> legacyRecovery;
+  final List<Map<String, dynamic>> financialConflicts;
   final Map<String, dynamic> divergenceReview;
   final List<Map<String, dynamic>> divergenceReviewHistory;
   final bool canReview;
@@ -1848,6 +1854,9 @@ class OwnerCashSessionDetail {
           ? map['openingAwaitingConfirmation'] as bool
           : null,
       closingDetails: _readMap(map, 'closingDetails'),
+      exceptionalClosure: _readMap(map, 'exceptionalClosure'),
+      legacyRecovery: _readMap(map, 'legacyRecovery'),
+      financialConflicts: _readMapList(map['financialConflicts']),
       divergenceReview: _readMap(map, 'divergenceReview'),
       divergenceReviewHistory: _readMapList(map['divergenceReviewHistory']),
       canReview: map['canReview'] == true,
@@ -2798,6 +2807,8 @@ class OwnerEmployeeCashWorkspace {
     required this.canReview,
     required this.closureRequest,
     this.activeSessionId,
+    this.sessionUuid,
+    this.canCloseExceptionally = false,
     this.expectedBalanceCents,
     this.countedBalanceCents,
     this.differenceCents,
@@ -2805,6 +2816,8 @@ class OwnerEmployeeCashWorkspace {
   final OwnerCashSessionEmployee employee;
   final List<String> sessionIds;
   final String? activeSessionId;
+  final String? sessionUuid;
+  final bool canCloseExceptionally;
   final String status;
   final int? expectedBalanceCents;
   final int? countedBalanceCents;
@@ -2821,12 +2834,16 @@ class OwnerEmployeeCashWorkspace {
     'PENDING_SYNC' => 'Aguardando sincronização',
     'REVIEW_REQUIRED' => 'Revisão necessária no aplicativo',
     'CLOSED' => 'Fechamento confirmado',
+    'CLOSED_WITH_PENDING_RECONCILIATION' =>
+      'Fechado com pendências de conciliação',
     _ => 'Situação indisponível',
   };
   factory OwnerEmployeeCashWorkspace.fromMap(Map<String, dynamic> map) =>
       OwnerEmployeeCashWorkspace(
         employee: OwnerCashSessionEmployee.fromMap(_readMap(map, 'employee')),
         activeSessionId: _readOptionalString(map, 'activeSessionId'),
+        sessionUuid: _readOptionalString(map, 'sessionUuid'),
+        canCloseExceptionally: map['canCloseExceptionally'] == true,
         sessionIds: _readStringList(map['sessionIds']),
         status: _readString(map, 'status'),
         expectedBalanceCents: _readOptionalInt(map, 'expectedBalanceCents'),

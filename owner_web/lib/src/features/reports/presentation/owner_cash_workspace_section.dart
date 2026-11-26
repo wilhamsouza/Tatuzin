@@ -13,10 +13,12 @@ class OwnerCashWorkspaceSection extends StatelessWidget {
     required this.workspace,
     required this.onSessionSelected,
     required this.onRefresh,
+    this.onExceptionalClose,
   });
   final OwnerCashWorkspace workspace;
   final ValueChanged<String> onSessionSelected;
   final VoidCallback onRefresh;
+  final ValueChanged<OwnerEmployeeCashWorkspace>? onExceptionalClose;
 
   @override
   Widget build(BuildContext context) {
@@ -149,6 +151,8 @@ class OwnerCashWorkspaceSection extends StatelessWidget {
                                             width: 480,
                                             child: _EmployeeCashFacts(
                                               employee: employee,
+                                              onExceptionalClose:
+                                                  onExceptionalClose,
                                               onSessionSelected: (id) {
                                                 Navigator.of(
                                                   dialogContext,
@@ -204,6 +208,7 @@ class OwnerCashWorkspaceSection extends StatelessWidget {
                               children: [
                                 _EmployeeCashFacts(
                                   employee: employee,
+                                  onExceptionalClose: onExceptionalClose,
                                   onSessionSelected: onSessionSelected,
                                 ),
                               ],
@@ -223,8 +228,10 @@ class _EmployeeCashFacts extends StatelessWidget {
   const _EmployeeCashFacts({
     required this.employee,
     required this.onSessionSelected,
+    this.onExceptionalClose,
   });
   final OwnerEmployeeCashWorkspace employee;
+  final ValueChanged<OwnerEmployeeCashWorkspace>? onExceptionalClose;
   final ValueChanged<String> onSessionSelected;
 
   @override
@@ -247,6 +254,8 @@ class _EmployeeCashFacts extends StatelessWidget {
               child: Text(switch (reason) {
                 'AWAITING_PARTICIPANT_SYNC' =>
                   'Fechamento ainda não confirmado: aguardando sincronização dos aparelhos participantes.',
+                'FINANCIAL_RECONCILIATION_REQUIRED' =>
+                  'Este caixa tem recebimentos contestados. Consulte a conciliação de fiado.',
                 'BALANCE_CHANGED_RECONFIRM_REQUIRED' =>
                   'O saldo mudou após a contagem. O responsável precisa reconferir no aplicativo.',
                 _ =>
@@ -271,6 +280,11 @@ class _EmployeeCashFacts extends StatelessWidget {
                         : 'Aguardando envio para esta conferência'
                   : 'Participa do caixa deste responsável'}',
             ),
+          ),
+        if (employee.canCloseExceptionally && onExceptionalClose != null)
+          OutlinedButton(
+            onPressed: () => onExceptionalClose!(employee),
+            child: const Text('Fechar com pendências'),
           ),
         if (employee.detailSessionId != null) ...[
           const SizedBox(height: 12),

@@ -10,6 +10,7 @@ import '../../../core/widgets/owner_async_view.dart';
 import '../../../core/widgets/owner_formatters.dart';
 import '../../../core/widgets/owner_management_widgets.dart';
 import 'owner_cash_workspace_section.dart';
+import 'owner_fiado_conflict_dialog.dart';
 
 class OwnerCashReportPage extends ConsumerStatefulWidget {
   const OwnerCashReportPage({super.key, this.query = const {}});
@@ -84,6 +85,37 @@ class _OwnerCashReportPageState extends ConsumerState<OwnerCashReportPage> {
           builder: (workspace) => OwnerCashWorkspaceSection(
             workspace: workspace,
             onRefresh: () => ref.invalidate(ownerCashWorkspaceProvider),
+            onExceptionalClose: (employee) async {
+              final reason = await showDialog<String>(
+                context: context,
+                builder: (_) => const OwnerExceptionalClosureDialog(),
+              );
+              final id = employee.closureRequest['requestId'];
+              final uuid = employee.sessionUuid;
+              if (!context.mounted ||
+                  reason == null ||
+                  id is! String ||
+                  uuid == null) {
+                return;
+              }
+              try {
+                await ref
+                    .read(ownerApiServiceProvider)
+                    .closeCashExceptionally(uuid, id, {
+                      'requestId': id,
+                      'generation': employee.closureRequest['generation'],
+                      'revision': employee.closureRequest['revision'],
+                      'reason': reason,
+                    });
+                if (mounted) ref.invalidate(ownerCashWorkspaceProvider);
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(error.toString())));
+                }
+              }
+            },
             onSessionSelected: (id) {
               _requestedWorkspaceDetail = id;
               ref.read(ownerSelectedCashSessionIdProvider.notifier).state = id;
@@ -92,6 +124,20 @@ class _OwnerCashReportPageState extends ConsumerState<OwnerCashReportPage> {
           ),
         ),
         const SizedBox(height: 24),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.fact_check_outlined),
+          label: const Text('Consultar recebimentos contestados'),
+          onPressed: () async {
+            await showDialog<void>(
+              context: context,
+              builder: (_) => OwnerFiadoConflictDialog(
+                service: ref.read(ownerApiServiceProvider),
+              ),
+            );
+            if (mounted) ref.invalidate(ownerCashWorkspaceProvider);
+          },
+        ),
+        const SizedBox(height: 16),
         Text(
           'Histórico de sessões',
           style: Theme.of(context).textTheme.titleLarge,
@@ -764,6 +810,19 @@ class _ClosureDetails extends StatelessWidget {
               ),
             ],
           ),
+          if (detail.exceptionalClosure.isNotEmpty)
+            Text(
+              "Fechamento excepcional com pendências. ${detail.exceptionalClosure['reason']}",
+            ),
+          if (detail.financialConflicts.isNotEmpty)
+            Text(
+              'Recebimentos contestados neste caixa: ${detail.financialConflicts.length}',
+            ),
+          if (detail.legacyRecovery['status'] ==
+              'ADMINISTRATIVE_REVIEW_REQUIRED')
+            const Text(
+              'Caixa legado aberto. A recuperação exige conferência da origem e dos valores.',
+            ),
           if (detailed) ...[
             const SizedBox(height: 12),
             Text(
