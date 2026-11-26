@@ -39,7 +39,8 @@ class SqliteFiadoRepository implements FiadoRepository {
   final SqliteSyncQueueRepository _syncQueueRepository;
 
   static const _receiptStatus = '''
-    CASE WHEN l.confirmed_by_pull=1 THEN 'accepted' ELSE e.status END
+    CASE WHEN l.confirmed_by_pull=1 THEN 'accepted'
+      WHEN e.financial_review_decision IS NOT NULL THEN 'reviewed' ELSE e.status END
   ''';
   static const _receiptJoin =
       '''

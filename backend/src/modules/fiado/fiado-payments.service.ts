@@ -36,6 +36,9 @@ export class FiadoPaymentsService {
       if (!customer) {
         throw new AppError('Cliente da venda nao pertence a esta empresa.', 409, 'FIADO_SALE_INVALID');
       }
+      if (await tx.fiadoNote.findUnique({where: {companyId_saleId: {companyId, saleId: sale.id}}})) {
+        throw new AppError('Use o recebimento operacional vinculado ao caixa.', 409, 'FIADO_OPERATIONAL_RECEIPT_REQUIRED');
+      }
       // A legacy financial record is not proof of a matching receipt. Do not
       // infer its effect or silently ignore it when calculating a balance.
       const ambiguous = await tx.$queryRaw<Array<{id: string}>>`

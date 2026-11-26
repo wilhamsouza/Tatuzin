@@ -678,7 +678,8 @@ class OperationalSyncRunner {
       if (change.projectionWarning == 'SYNC_EVENT_NOT_ACCEPTED' &&
           change.projection == null &&
           (change.entity == 'fiadoNoteRecovery' ||
-              change.entity == 'fiadoReceipt')) {
+              change.entity == 'fiadoReceipt' ||
+              change.entity == 'fiadoReceiptReversal')) {
         safeCheckpoint = changeVersion;
         await _queueRepository.saveCheckpoint(safeCheckpoint);
         continue;
@@ -711,6 +712,7 @@ class OperationalSyncRunner {
 
       await _projectionApplier.apply(change);
       if (change.entity == 'fiadoReceipt' ||
+          change.entity == 'fiadoConflictReview' ||
           change.projection?.containsKey('fiadoNote') == true) {
         _onCacheSnapshotChanged();
       }

@@ -178,6 +178,7 @@ void main() {
       }
       final a = devices.first, b = devices.last, order = f['order'];
       final conflict = order == 'conflict';
+      final separate = f['separate'] == true;
       for (final device in devices) {
         final amount = conflict
             ? 7000
@@ -251,6 +252,8 @@ void main() {
         );
       }
       var disputes = 0;
+      String? contestedPayment;
+      String? confirmedPayment;
       for (final device in devices) {
         for (var i = 0; i < 2; i++) {
           expect((await device.runner.run(retryOnly: false)).isClean, true);
@@ -307,10 +310,126 @@ void main() {
           TableNames.caixaMovimentos,
           where: "tipo_movimento='recebimento_fiado'",
         );
-        expect(moves.length, history.length);
+        if (separate) {
+          final ownMovement = (await db.query(
+            TableNames.operationalSyncEvents,
+            where: "entity = 'fiadoReceipt'",
+          )).single;
+          final payload =
+              jsonDecode(ownMovement['payload_json'] as String) as Map;
+          expect(
+            moves.where(
+              (movement) => movement['uuid'] == payload['cashMovementUuid'],
+            ),
+            hasLength(1),
+          );
+        } else {
+          expect(moves.length, history.length);
+        }
+        if (separate) {
+          confirmedPayment = history
+              .singleWhere(
+                (entry) =>
+                    entry.syncStatus == 'accepted' ||
+                    entry.syncStatus == 'duplicate',
+              )
+              .uuid;
+          if (detail.account.disputedCents > 0) {
+            contestedPayment = history
+                .singleWhere((entry) => entry.syncStatus == 'conflict')
+                .uuid;
+          }
+        }
         expect(await db.query(TableNames.customerCreditTransactions), isEmpty);
       }
       expect(disputes, conflict ? 1 : 0);
+      if (separate) {
+        final manager = f['manager'] as Map<String, dynamic>;
+        final base = Uri.parse(f['base'] as String);
+        expect(base.host, '127.0.0.1');
+        Future<Map<String, dynamic>> call(
+          String path, [
+          Map<String, Object>? payload,
+        ]) async {
+          final uri = Uri.parse('$base/app/cash/$path');
+          final headers = {
+            'Authorization': 'Bearer ${manager['token']}',
+            'X-Client-Instance-Id': manager['client'] as String,
+            'Content-Type': 'application/json',
+          };
+          final response = payload == null
+              ? await http.get(uri, headers: headers)
+              : await http.post(
+                  uri,
+                  headers: headers,
+                  body: jsonEncode(payload),
+                );
+          expect(response.statusCode, 200, reason: response.body);
+          return jsonDecode(response.body) as Map<String, dynamic>;
+        }
+
+        final review = (await call('fiado-conflicts'))['items'] as List;
+        expect(review, hasLength(1));
+        final caseRow = review.single as Map;
+        expect(caseRow['funds'], 'UNVERIFIED');
+        expect(caseRow['localReceipt']['eventId'], contestedPayment);
+        expect(caseRow['sale']['confirmedOpenCents'], 3000);
+        final decision = {
+          'requestId': f['reviewRequestId'] as String,
+          'decision': 'REFUNDED_EXTERNALLY',
+          'reason': 'Devolução Pix comprovada pelo proprietário',
+          'evidenceReference': 'recibo-atendimento',
+          'refundReference': 'pix-estorno',
+          'refundedAmountCents': 7000,
+          'refundOutsideCashSession': true,
+        };
+        final path = "fiado-conflicts/${caseRow['id']}/resolve";
+        final first = await call(path, decision);
+        final replay = await call(path, decision);
+        expect(replay['resolvedAt'], first['resolvedAt']);
+        for (final device in devices) {
+          await device.runner.run(retryOnly: false);
+          final detail = await device.fiado.fetchDetail(device.id);
+          expect(detail.account.disputedCents, 0);
+          expect(detail.account.confirmedOpenCents, 3000);
+          expect(detail.account.openCents, 3000);
+          expect(
+            detail.entries
+                .where((entry) => entry.uuid == contestedPayment)
+                .map((entry) => entry.syncStatus),
+            everyElement('reviewed'),
+          );
+        }
+
+        final reversal = {
+          'requestId': f['reversalRequestId'] as String,
+          'reason': 'Estorno integral comprovado do Pix',
+          'refundReference': 'pix-estorno-confirmado',
+          'refundConfirmed': true,
+        };
+        final reversePath = 'fiado-payments/$confirmedPayment/reverse';
+        final posted = await call(reversePath, reversal);
+        expect(await call(reversePath, reversal), posted);
+        for (final device in devices) {
+          for (var i = 0; i < 2; i++) {
+            expect((await device.runner.run(retryOnly: false)).isClean, true);
+          }
+          final detail = await device.fiado.fetchDetail(device.id);
+          expect(detail.account.confirmedOpenCents, 10000);
+          expect(detail.account.openCents, 10000);
+          expect(
+            detail.entries
+                .where((entry) => entry.entryType == 'ajuste')
+                .single
+                .amountCents,
+            -7000,
+          );
+          expect(
+            detail.entries.where((entry) => entry.uuid == confirmedPayment),
+            hasLength(1),
+          );
+        }
+      }
     },
     skip: raw == null ? 'Requires disposable PostgreSQL and HTTP API' : false,
   );

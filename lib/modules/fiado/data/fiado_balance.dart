@@ -8,6 +8,7 @@ Future<void> refreshFiadoEstimate(
   int id,
   String at, {
   Object? central,
+  int? revision,
 }) async {
   final row = (await db.query(
     TableNames.fiado,
@@ -23,17 +24,23 @@ Future<void> refreshFiadoEstimate(
   }
   // A late replay cannot undo a confirmed payment.
   final observed = central as int?;
-  final confirmed =
-      observed == null || (previous != null && previous < observed)
+  final priorRevision = row['confirmed_ledger_revision'] as int?;
+  final acceptsRevision =
+      revision != null && (priorRevision == null || revision >= priorRevision);
+  final confirmed = acceptsRevision
+      ? observed
+      : priorRevision != null
+      ? previous
+      : observed == null || (previous != null && previous < observed)
       ? previous
       : observed;
   final sums = (await db.rawQuery(
     '''
     SELECT COALESCE(SUM(CASE WHEN l.tipo_lancamento='pagamento' AND
       (l.confirmed_by_pull=1 OR COALESCE(e.status,'') NOT IN ('conflict','rejected'))
-      THEN l.valor_centavos ELSE 0 END),0) AS paid,
+      THEN l.valor_centavos WHEN l.reverses_payment_uuid IS NOT NULL THEN l.valor_centavos ELSE 0 END),0) AS paid,
       COALESCE(SUM(CASE WHEN l.tipo_lancamento='pagamento' THEN l.valor_centavos ELSE 0 END),0) AS recorded,
-      COUNT(CASE WHEN l.tipo_lancamento NOT IN ('abertura','pagamento') THEN 1 END) AS adjustments
+      COUNT(CASE WHEN l.tipo_lancamento NOT IN ('abertura','pagamento') AND l.reverses_payment_uuid IS NULL THEN 1 END) AS adjustments
     FROM ${TableNames.fiadoLancamentos} l LEFT JOIN ${TableNames.operationalSyncEvents} e
       ON e.entity='fiadoReceipt' AND e.event_id=l.uuid WHERE l.fiado_id=?
   ''',
@@ -67,6 +74,7 @@ Future<void> refreshFiadoEstimate(
     TableNames.fiado,
     {
       'confirmed_open_cents': confirmed,
+      if (acceptsRevision) 'confirmed_ledger_revision': revision,
       'valor_aberto_centavos': open,
       'status': open == 0
           ? 'quitado'

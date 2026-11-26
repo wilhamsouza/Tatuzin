@@ -47,6 +47,8 @@ class SqliteOperationalSyncProjectionApplier
 
   bool handlesFiado(OperationalSyncPulledEvent change) =>
       change.entity == 'fiadoReceipt' ||
+      change.entity == 'fiadoReceiptReversal' ||
+      change.entity == 'fiadoSaleCancellation' ||
       change.entity == 'fiadoNoteRecovery' ||
       (change.entity == 'sale' &&
           (change.projection?['saleType'] == 'fiado' ||
@@ -179,6 +181,27 @@ class SqliteOperationalSyncProjectionApplier
     final database = await _appDatabase.database;
     await database.transaction((txn) async {
       switch (change.entity) {
+        case 'fiadoConflictReview':
+          final decision = projection['decision'];
+          final original = _requiredString(
+            projection['originalEventId'],
+            'originalEventId',
+          );
+          if (![
+            'NOT_RECEIVED',
+            'REFUNDED_EXTERNALLY',
+            'CREDIT_AUTHORIZED',
+          ].contains(decision)) {
+            throw StateError('Decisão financeira desconhecida.');
+          }
+          await txn.update(
+            TableNames.operationalSyncEvents,
+            {'financial_review_decision': decision},
+            where:
+                "entity = 'fiadoReceipt' AND status = 'conflict' AND event_id = ?",
+            whereArgs: [original],
+          );
+          break;
         case 'cashSession':
           await _applyCashSession(txn, change, projection);
           break;
@@ -193,6 +216,7 @@ class SqliteOperationalSyncProjectionApplier
           break;
         case 'sale':
         case 'fiadoNoteRecovery':
+        case 'fiadoSaleCancellation':
           await _applySale(txn, change, projection);
           break;
         case 'saleCustomerAssignment':
@@ -208,6 +232,9 @@ class SqliteOperationalSyncProjectionApplier
         case 'fiadoReceipt':
           await _applyFiadoReceipt(txn, projection);
           break;
+        case 'fiadoReceiptReversal':
+          await _applyFiadoReversal(txn, projection);
+          break;
         case 'receipt':
           await _applyReceipt(txn, change, projection);
           break;
@@ -219,6 +246,90 @@ class SqliteOperationalSyncProjectionApplier
           break;
       }
     });
+  }
+
+  Future<void> _applyFiadoReversal(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final originalUuid = _requiredString(
+      projection['originalPaymentUuid'],
+      'originalPaymentUuid',
+    );
+    final reversalUuid = _requiredString(
+      projection['reversalUuid'],
+      'reversalUuid',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final amount = projection['amountCents'];
+    final revision = projection['confirmedLedgerRevision'];
+    if (amount is! int ||
+        amount <= 0 ||
+        revision is! int ||
+        revision <= 0 ||
+        DateTime.tryParse(occurredAt) == null ||
+        projection['confirmedOpenCents'] is! int) {
+      throw StateError('Estorno sem saldo e vínculos comprovados.');
+    }
+    final rows = await db.rawQuery(
+      'SELECT p.* FROM ${TableNames.fiadoLancamentos} p '
+      'JOIN ${TableNames.fiado} f ON f.id = p.fiado_id '
+      'JOIN ${TableNames.vendas} v ON v.id = f.venda_id '
+      'JOIN ${TableNames.clientes} c ON c.id = f.cliente_id '
+      "WHERE p.uuid = ? AND p.tipo_lancamento = 'pagamento' AND p.confirmed_by_pull = 1 "
+      "AND f.status <> 'cancelado' AND f.uuid = ? AND v.uuid = ? AND c.uuid = ?",
+      [
+        originalUuid,
+        projection['noteUuid'],
+        projection['saleUuid'],
+        projection['customerUuid'],
+      ],
+    );
+    if (rows.length != 1 ||
+        rows.single['valor_centavos'] != amount ||
+        PaymentMethodNoteCodec.parse(
+              rows.single['observacao'] as String?,
+            )?.dbValue !=
+            projection['paymentMethod']) {
+      throw StateError('Estorno aguarda recebimento original e seus vínculos.');
+    }
+    final original = rows.single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ? OR reverses_payment_uuid = ?',
+      whereArgs: [reversalUuid, originalUuid],
+    );
+    if (prior.isEmpty) {
+      await db.insert(TableNames.fiadoLancamentos, {
+        'uuid': reversalUuid,
+        'fiado_id': original['fiado_id'],
+        'cliente_id': original['cliente_id'],
+        'tipo_lancamento': 'ajuste',
+        'valor_centavos': -amount,
+        'data_lancamento': occurredAt,
+        'observacao': PaymentMethodNoteCodec.withPaymentMethod(
+          'Estorno de recebimento confirmado.',
+          paymentMethod: PaymentMethodX.fromDb(
+            projection['paymentMethod'] as String,
+          ),
+        ),
+        'reverses_payment_uuid': originalUuid,
+        'confirmed_by_pull': 1,
+      });
+    } else if (prior.length != 1 ||
+        prior.single['uuid'] != reversalUuid ||
+        prior.single['reverses_payment_uuid'] != originalUuid ||
+        prior.single['valor_centavos'] != -amount ||
+        prior.single['fiado_id'] != original['fiado_id']) {
+      throw StateError('O estorno diverge do histórico local.');
+    }
+    await refreshFiadoEstimate(
+      db,
+      original['fiado_id'] as int,
+      occurredAt,
+      central: projection['confirmedOpenCents'],
+      revision: revision,
+    );
   }
 
   Future<void> _applyFiadoReceipt(
@@ -273,14 +384,7 @@ class SqliteOperationalSyncProjectionApplier
             debt['status'] == 'cancelado')) {
       throw StateError('Identidade ou situação da nota requer conferência.');
     }
-    if (projection.containsKey('confirmedOpenCents') && central == null) {
-      await db.update(
-        TableNames.fiado,
-        {'confirmed_open_cents': null},
-        where: 'id = ?',
-        whereArgs: [debt['id']],
-      );
-    }
+    final revision = projection['confirmedLedgerRevision'] as int?;
     final prior = await db.query(
       TableNames.fiadoLancamentos,
       where: 'uuid = ?',
@@ -305,7 +409,7 @@ class SqliteOperationalSyncProjectionApplier
         where: 'id=?',
         whereArgs: [row['id']],
       );
-      if (central != null) {
+      if (central != null || revision != null) {
         // A closed support conflict alone does not prove this receipt was posted.
         await db.update(
           TableNames.operationalSyncEvents,
@@ -319,6 +423,7 @@ class SqliteOperationalSyncProjectionApplier
           debt['id'] as int,
           occurredAt,
           central: central,
+          revision: revision,
         );
       }
       return;
@@ -355,6 +460,7 @@ class SqliteOperationalSyncProjectionApplier
         debt['id'] as int,
         occurredAt,
         central: central,
+        revision: revision,
       );
       return;
     }
@@ -738,9 +844,24 @@ class SqliteOperationalSyncProjectionApplier
         _int(change.payload['totalCents']) ??
         _int(change.payload['amountCents']) ??
         0;
+    final cancellation = _map(projection['fiadoCancellation']);
+    final isFiadoCancellation =
+        cancellation.isNotEmpty && projection['status'] == 'canceled';
+    if (projection.containsKey('fiadoNote') &&
+        existingRow?['status'] == 'cancelada' &&
+        !isFiadoCancellation) {
+      final verified = await db.rawQuery(
+        'SELECT l.id FROM ${TableNames.fiadoLancamentos} l JOIN ${TableNames.fiado} f ON f.id=l.fiado_id '
+        "WHERE f.venda_id=? AND f.uuid=? AND l.tipo_lancamento='cancelamento' AND l.confirmed_by_pull=1",
+        [existingLocalId, _map(projection['fiadoNote'])['localUuid']],
+      );
+      if (verified.isNotEmpty) return;
+    }
     if (projection.containsKey('fiadoNote') &&
         existingRow != null &&
-        (existingRow['status'] != 'ativa' ||
+        (existingRow['status'] != 'ativa' &&
+                !(isFiadoCancellation &&
+                    existingRow['status'] == 'cancelada') ||
             existingRow['tipo_venda'] != 'fiado' ||
             existingRow['cliente_id'] != saleClientId ||
             existingRow['valor_final_centavos'] != finalAmountCents)) {
@@ -821,7 +942,9 @@ class SqliteOperationalSyncProjectionApplier
         'observacao': null,
         'cancelada_em':
             _saleStatus(_string(projection['status'])) == 'cancelada'
-            ? (change.materializedAt?.toIso8601String() ?? createdAt)
+            ? (_iso(cancellation['occurredAt']) ??
+                  change.materializedAt?.toIso8601String() ??
+                  createdAt)
             : null,
         'venda_origem_id': null,
       },
@@ -844,7 +967,7 @@ class SqliteOperationalSyncProjectionApplier
           note['version'] != 1 ||
           note['saleUuid'] != localUuid ||
           saleType != 'fiado' ||
-          projection['status'] != 'active' ||
+          (projection['status'] != 'active' && !isFiadoCancellation) ||
           localId <= 0 ||
           saleClientId == null ||
           note['originalCents'] is! int ||
@@ -871,15 +994,10 @@ class SqliteOperationalSyncProjectionApplier
         );
       }
       await _applyFiadoOpening(db, note, localId, saleClientId);
-      if (note.containsKey('confirmedOpenCents') &&
-          note['confirmedOpenCents'] == null) {
-        await db.update(
-          TableNames.fiado,
-          {'confirmed_open_cents': null},
-          where: 'venda_id = ?',
-          whereArgs: [localId],
-        );
-      } else if (note['confirmedOpenCents'] != null) {
+      if (isFiadoCancellation) {
+        await _applyFiadoCancellation(db, note, cancellation, localId);
+      } else if (note['confirmedOpenCents'] != null ||
+          note['confirmedLedgerRevision'] != null) {
         final noteId = await _findIdByUuid(
           db,
           TableNames.fiado,
@@ -890,9 +1008,74 @@ class SqliteOperationalSyncProjectionApplier
           noteId!,
           createdAt,
           central: note['confirmedOpenCents'],
+          revision: note['confirmedLedgerRevision'] as int?,
         );
       }
     }
+  }
+
+  Future<void> _applyFiadoCancellation(
+    DatabaseExecutor db,
+    Map<String, dynamic> note,
+    Map<String, dynamic> cancellation,
+    int saleId,
+  ) async {
+    final uuid = _requiredString(cancellation['uuid'], 'cancellation uuid');
+    final at = _requiredString(
+      cancellation['occurredAt'],
+      'cancellation occurredAt',
+    );
+    final account = (await db.query(
+      TableNames.fiado,
+      where: 'venda_id = ?',
+      whereArgs: [saleId],
+    )).single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ?',
+      whereArgs: [uuid],
+    );
+    if (prior.isNotEmpty &&
+        prior.single['fiado_id'] == account['id'] &&
+        prior.single['tipo_lancamento'] == 'cancelamento' &&
+        account['status'] == 'cancelado') {
+      return;
+    }
+    if (prior.isNotEmpty ||
+        account['status'] == 'cancelado' ||
+        account['uuid'] != note['localUuid']) {
+      throw StateError('Cancelamento diverge do histórico local.');
+    }
+    final open = account['valor_aberto_centavos'] as int;
+    final customer = account['cliente_id'];
+    final updated = await db.rawUpdate(
+      'UPDATE ${TableNames.clientes} SET saldo_devedor_centavos = saldo_devedor_centavos - ? '
+      'WHERE id = ? AND saldo_devedor_centavos >= ?',
+      [open, customer, open],
+    );
+    if (updated != 1) throw StateError('Saldo do cliente exige conferência.');
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': uuid,
+      'fiado_id': account['id'],
+      'cliente_id': customer,
+      'tipo_lancamento': 'cancelamento',
+      'valor_centavos': note['originalCents'],
+      'data_lancamento': at,
+      'observacao': 'Venda cancelada na conciliação central.',
+      'confirmed_by_pull': 1,
+    });
+    await db.update(
+      TableNames.fiado,
+      {
+        'status': 'cancelado',
+        'valor_aberto_centavos': 0,
+        'confirmed_open_cents': null,
+        'atualizado_em': at,
+        'quitado_em': null,
+      },
+      where: 'id = ?',
+      whereArgs: [account['id']],
+    );
   }
 
   Future<void> _applyFiadoOpening(

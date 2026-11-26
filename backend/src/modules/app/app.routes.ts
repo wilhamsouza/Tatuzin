@@ -1,4 +1,8 @@
-import { CashWorkspaceService, workspaceOpenSchema, workspaceJoinSchema, workspaceCloseSchema, workspaceAckSchema } from "../cash/cash-workspace.service";
+import { conflictCreditReversalSchema, reverseConflictCredit } from '../fiado/fiado-conflict-credit';
+import { requireFinancialReview } from '../fiado/fiado-conflict.service';
+import { FiadoReversalService, fiadoReversalSchema, fiadoCancellationSchema } from '../fiado/fiado-reversal.service';
+import { FiadoConflictService, fiadoConflictQuerySchema, fiadoConflictResolutionSchema } from '../fiado/fiado-conflict.service';
+import { CashWorkspaceService, workspaceOpenSchema, workspaceJoinSchema, workspaceCloseSchema, workspaceAckSchema, exceptionalClosureSchema } from "../cash/cash-workspace.service";
 import { z } from "zod";
 import { Router } from 'express';
 
@@ -113,6 +117,43 @@ appRouter.get(
 );
 
 const cashWorkspaceService = new CashWorkspaceService();
+appRouter.post('/cash/sessions/:uuid/closure-requests/:requestId/close-exceptionally',
+  requireAppContext, validateBody(exceptionalClosureSchema), asyncHandler(async (request, response) => {
+    response.json(await cashWorkspaceService.closeExceptionally(request.appContext!, cashUuid(request.params.uuid),
+      cashUuid(request.params.requestId), request.body));
+  }));
+
+const fiadoConflicts = new FiadoConflictService();
+const fiadoReversals = new FiadoReversalService();
+
+appRouter.post('/cash/fiado-sales/:uuid/cancel', requireAppContext, validateBody(fiadoCancellationSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await fiadoReversals.cancelUnpaidSale(request.appContext!, cashBusinessId(request.params.uuid), request.body));
+  }));
+
+appRouter.post('/cash/fiado-payments/:uuid/reverse', requireAppContext, validateBody(fiadoReversalSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await fiadoReversals.reverse(request.appContext!, cashBusinessId(request.params.uuid), request.body));
+  }));
+
+
+appRouter.get('/cash/fiado-conflicts', requireAppContext, validateQuery(fiadoConflictQuerySchema),
+  asyncHandler(async (request, response) => {
+    response.json(await fiadoConflicts.list(request.appContext!, fiadoConflictQuerySchema.parse(request.query)));
+  }));
+
+appRouter.post('/cash/fiado-conflicts/:id/reverse-credit', requireAppContext, validateBody(conflictCreditReversalSchema),
+  asyncHandler(async (request, response) => {
+    requireFinancialReview(request.appContext!);
+    response.json(await reverseConflictCredit(request.appContext!, cashUuid(request.params.id), request.body));
+  }));
+
+appRouter.post('/cash/fiado-conflicts/:id/resolve', requireAppContext, validateBody(fiadoConflictResolutionSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await fiadoConflicts.resolve(request.appContext!, cashUuid(request.params.id), request.body));
+  }));
+
+const cashBusinessId = (value: unknown) => z.string().trim().min(1).max(160).parse(value);
 const cashUuid = (value: unknown) => z.string().uuid().parse(value);
 appRouter.get('/cash/workspace', requireAppContext, asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.get(request.appContext!));}));
 appRouter.post('/cash/sessions/open', requireAppContext, validateBody(workspaceOpenSchema), asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.open(request.appContext!,request.body));}));

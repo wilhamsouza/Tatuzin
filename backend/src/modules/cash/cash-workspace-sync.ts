@@ -43,7 +43,8 @@ export async function guardCashWorkspaceWrite(input:SyncMaterializerInput):Promi
    // The receipt materializer verifies the full immutable link before it can
    // acknowledge a replay; a new receipt can never enter a closed session.
    if(existing)return {session,result:null};
-   return rejected('CASH_WORKSPACE_CLOSED','Caixa V3 concluido; novos recebimentos exigem novo caixa.');
+   return {session, result:{outcome:'conflict', code:'CASH_WORKSPACE_CLOSED',
+     message:'Recebimento tardio preservado para conferência do caixa encerrado.'}};
   }
   // Exact existing immutable domain records may replay after final closure.
   const fields=event.entity==='cashMovement'?['localMovementUuid','movementUuid','uuid','localUuid','localId','id']:['uuid','localUuid','saleUuid','paymentUuid','paymentLocalId','receiptUuid','receiptLocalId','localId','id'];

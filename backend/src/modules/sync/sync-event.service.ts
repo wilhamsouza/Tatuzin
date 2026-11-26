@@ -1,4 +1,4 @@
-import { confirmedFiadoBalance } from '../fiado/confirmed-fiado-balance';
+import { confirmedFiadoSnapshot } from '../fiado/confirmed-fiado-balance';
 import { isDeepStrictEqual } from 'node:util';
 import { setInventoryContext } from '../inventory/inventory-context';
 import { Prisma, SyncConflictStatus, SyncEventStatus } from "@prisma/client";
@@ -213,6 +213,11 @@ export class SyncEventService {
             ],
           },
         ],
+        AND: [{OR: [
+          {entity: {not: 'fiadoConflictReview'}},
+          {payload: {path: ['sourceDeviceId'], equals: context.device.id},
+            AND: [{payload: {path: ['sourceUserId'], equals: context.user.id}}]},
+        ]}],
         serverVersion: {
           gt: sinceVersion,
         },
@@ -1330,6 +1335,7 @@ export class SyncEventService {
         return this.operationalOrderItemProjection(context.company.id, event);
       case "sale":
       case "fiadoNoteRecovery":
+      case "fiadoSaleCancellation":
         return this.saleProjection(context.company.id, event);
       case "saleCustomerAssignment":
       case "saleCustomerLock":
@@ -1340,6 +1346,17 @@ export class SyncEventService {
         return this.paymentProjection(context.company.id, event);
       case "fiadoReceipt":
         return this.fiadoReceiptProjection(context.company.id, event);
+      case "fiadoReceiptReversal":
+        return this.fiadoReversalProjection(context.company.id, event);
+      case "fiadoConflictReview": {
+        const review = await prisma.syncConflict.findFirst({where: {
+          id: event.entityServerId!, companyId: context.company.id,
+          userId: context.user.id, deviceId: context.device.id, status: 'RESOLVED', entity: 'fiadoReceipt',
+        }, include: {syncEvent: {select: {eventId: true}}}});
+        const decision = asPayloadRecord(review?.resolution).decision;
+        return review && typeof decision === 'string' ? {companyId: context.company.id,
+          originalEventId: review.syncEvent.eventId, decision} : null;
+      }
       case "receipt":
         return this.receiptProjection(context.company.id, event);
       case "stockReservation":
@@ -1364,10 +1381,27 @@ export class SyncEventService {
       "payment",
       "fiadoNoteRecovery",
       "fiadoReceipt",
+      "fiadoReceiptReversal",
+      "fiadoConflictReview",
+      "fiadoSaleCancellation",
       "receipt",
       "stockReservation",
       "stockDeduction",
     ].includes(entity);
+  }
+
+  private async fiadoReversalProjection(companyId: string, event: PullSyncEvent) {
+    const reversal = await prisma.financialEvent.findFirst({where: {
+      id: event.entityServerId!, companyId, eventType: 'fiado_payment_reversal',
+    }, include: {sale: {include: {fiadoNotes: true}}}});
+    const sale = reversal?.sale;
+    const note = sale?.fiadoNotes[0];
+    const originalPaymentUuid = asPayloadRecord(reversal?.metadata).originalPaymentUuid;
+    if (!reversal || !sale || !note || note.companyId !== companyId || typeof originalPaymentUuid !== 'string') return null;
+    return {companyId, noteUuid: note.localUuid, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+      reversalUuid: reversal.localUuid, originalPaymentUuid, amountCents: -reversal.amountCents,
+      paymentMethod: reversal.paymentType, occurredAt: reversal.createdAt.toISOString(),
+      ...await confirmedFiadoSnapshot(prisma, companyId, sale.id, note.originalCents)};
   }
 
   private async fiadoReceiptProjection(companyId: string, event: PullSyncEvent) {
@@ -1381,7 +1415,7 @@ export class SyncEventService {
     return {
       ...(note && payment.sale.status === "active" ? {
         noteUuid: note.localUuid,
-        confirmedOpenCents: await confirmedFiadoBalance(prisma, companyId, payment.sale.id, note.originalCents),
+        ...await confirmedFiadoSnapshot(prisma, companyId, payment.sale.id, note.originalCents),
       } : {}),
       companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
       saleUuid: payment.sale.fiadoNotes[0]?.saleUuid ?? payment.sale.localUuid, saleServerId: payment.sale.id,
@@ -1581,13 +1615,21 @@ export class SyncEventService {
     }
 
     const note = sale.fiadoNotes[0];
+    const cancellation = note && sale.status === "canceled" ? await prisma.financialEvent.findUnique({
+      where: {companyId_localUuid: {companyId, localUuid: `fiado-cancel:${sale.id}`}},
+      select: {localUuid: true, createdAt: true, eventType: true},
+    }) : null;
+    const centralizedCancellation = cancellation?.eventType === 'fiado_sale_cancellation' ? cancellation : null;
     return {
+      ...(centralizedCancellation ? {fiadoCancellation: {
+        uuid: centralizedCancellation.localUuid, occurredAt: centralizedCancellation.createdAt.toISOString(),
+      }} : {}),
       companyId, saleType: sale.paymentType, paymentMethod: sale.paymentMethod,
-      ...(note && sale.status === "active" ? {fiadoNote: {
+      ...(note && (sale.status === "active" || centralizedCancellation) ? {fiadoNote: {
         version: 1, companyId, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
         localUuid: note.localUuid, openingUuid: note.openingUuid, dueAt: note.dueAt,
         openedAt: note.openedAt, originalCents: note.originalCents,
-        confirmedOpenCents: await confirmedFiadoBalance(prisma, companyId, sale.id, note.originalCents),
+        ...await confirmedFiadoSnapshot(prisma, companyId, sale.id, note.originalCents),
       }} : {}),
       entityServerId: sale.id,
       id: sale.id,

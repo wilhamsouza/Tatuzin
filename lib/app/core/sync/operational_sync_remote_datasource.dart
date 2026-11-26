@@ -251,6 +251,7 @@ class OperationalSyncConflict {
     this.entityLocalId,
     this.entityServerId,
     this.eventId,
+    this.financialDecision,
   });
 
   final String id;
@@ -262,9 +263,15 @@ class OperationalSyncConflict {
   final String status;
   final String? eventId;
 
+  final String? financialDecision;
+
   factory OperationalSyncConflict.fromJson(Map<String, dynamic> json) {
     final event = json['event'];
+    final resolution = json['resolution'];
     return OperationalSyncConflict(
+      financialDecision: resolution is Map && resolution['version'] == 1
+          ? _stringValue(resolution['decision'])
+          : null,
       id: _stringValue(json['id']) ?? '',
       entity: _stringValue(json['entity']) ?? 'unknown',
       entityLocalId: _stringValue(json['entityLocalId']),

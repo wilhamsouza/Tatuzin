@@ -94,6 +94,10 @@ export class CashMovementMaterializer {
     if (cashSession?.workspaceVersion === 3 && firstString(input.payload, ['eventType', 'type']) === 'recebimento_fiado') {
       return {outcome:'conflict',code:'FIADO_RECEIPT_RECONCILIATION_REQUIRED',message:'Recebimento exige evento financeiro vinculado.'};
     }
+    if (['estorno_recebimento_fiado', 'fiado_conflict_credit', 'fiado_conflict_credit_reversal'].includes(firstString(input.payload, ['eventType', 'type']) ?? '')) {
+      return {outcome: 'rejected', code: 'FIADO_REVERSAL_REQUIRES_REVIEW',
+        message: 'Estorno exige o contrato de conciliação financeira.'};
+    }
     const verifiedSale = await this.verifiedSalePayment(input, cashSession, amountCents);
     if (verifiedSale.result != null) return verifiedSale.result;
     if (verifiedSale.paymentId == null) {

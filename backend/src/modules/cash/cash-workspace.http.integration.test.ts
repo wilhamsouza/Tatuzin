@@ -144,11 +144,15 @@ for (const order of ['A-first', 'B-first', 'parallel', 'conflict']) {
   test(`duas filas SQLite, API e PostgreSQL: ${order}`, {
     skip: process.env.TATUZIN_RUN_CROSS_STACK !== 'true', timeout: 180_000,
   }, async () => {
-    const a = await withSession(await actor());
-    const b = await withSession(await anotherDevice(a));
-    const {companyId} = a;
+    const manager = await withSession(await actor());
+    const {companyId} = manager;
+    const separate = order === 'conflict';
+    const a = separate ? await withSession(await actor(companyId, 'CASHIER')) : manager;
+    const b = await withSession(separate ? await actor(companyId, 'CASHIER') : await anotherDevice(a));
     const opened = await call(a, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
-    const joined = await call(b, 'POST', `/app/cash/sessions/${opened.session.uuid}/join`, {requestId: randomUUID()});
+    const joined = separate
+      ? await call(b, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0})
+      : await call(b, 'POST', `/app/cash/sessions/${opened.session.uuid}/join`, {requestId: randomUUID()});
     const customer = await prisma.customer.create({data: {companyId, localUuid: randomUUID(), name: 'Cliente concorrente'}});
     const saleUuid = randomUUID();
     const now = new Date().toISOString();
@@ -163,11 +167,12 @@ for (const order of ['A-first', 'B-first', 'parallel', 'conflict']) {
         },
       },
     };
-    const setup = await call(a, 'POST', '/sync/push', {protocolVersion: 2, events: [saleEvent]}, 202);
+    const setup = await call(manager, 'POST', '/sync/push', {protocolVersion: 2, events: [saleEvent]}, 202);
     assert.equal(setup.accepted.length, 1);
     assert.ok(process.env.FLUTTER_BIN);
     await runFlutterFixture(process.env.FLUTTER_BIN, 'test/fiado_concurrent_sync_test.dart', {
-      base, order, devices: [{...a, workspace: opened}, {...b, workspace: joined}],
+      base, order, separate, manager, reviewRequestId: randomUUID(), reversalRequestId: randomUUID(),
+      devices: [{...a, workspace: opened}, {...b, workspace: joined}],
     });
 
     const expected = order === 'conflict' ? [7000] : [3000, 4000];
@@ -176,7 +181,7 @@ for (const order of ['A-first', 'B-first', 'parallel', 'conflict']) {
     assert.equal(10000 - payments.reduce((total, payment) => total + payment.amountCents, 0), 3000);
     const financial = await prisma.financialEvent.findMany({where: {companyId, eventType: 'fiado_payment'}});
     assert.deepEqual(financial.map(event => event.localUuid).sort(), payments.map(payment => payment.localUuid).sort());
-    assert.equal(await prisma.cashPaymentLink.count({where: {companyId}}), expected.length);
+    assert.equal(await prisma.cashPaymentLink.count({where: {companyId}}), expected.length + (separate ? 1 : 0));
     const cash = await prisma.cashEvent.findMany({where: {companyId, eventType: 'recebimento_fiado'}, orderBy: {amountCents: 'asc'}});
     assert.deepEqual(cash.map(movement => movement.amountCents), expected);
     assert.equal(await prisma.customerCreditEntry.count({where: {companyId}}), 0);
@@ -184,6 +189,146 @@ for (const order of ['A-first', 'B-first', 'parallel', 'conflict']) {
       companyId, entity: 'fiadoReceipt', status: 'CONFLICT', conflict: {code: 'FIADO_PAYMENT_EXCEEDS_BALANCE'},
     }});
     assert.equal(conflicts, order === 'conflict' ? 1 : 0);
+    if (separate) {
+      const reviewed = await prisma.syncConflict.findFirstOrThrow({where: {companyId, entity: 'fiadoReceipt'}});
+      assert.equal(reviewed.status, 'RESOLVED');
+      assert.equal(reviewed.resolvedByUserId, manager.userId);
+      assert.equal(await prisma.financialEvent.count({where: {companyId, eventType: 'fiado_payment_reversal', amountCents: -7000}}), 1);
+    }
+  });
+}
+
+async function financialFixture() {
+  const owner = await withSession(await actor());
+  const companyId = owner.companyId;
+  const operator = await withSession(await actor(companyId, 'CASHIER'));
+  const otherTenant = await withSession(await actor());
+  const customer = await prisma.customer.create({data: {companyId, localUuid: randomUUID(), name: 'Cliente conferência'}});
+  const workspace = await call(operator, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
+  const saleUuid = randomUUID();
+  const now = new Date().toISOString();
+  const push = (event: Record<string, unknown>) => call(operator, 'POST', '/sync/push', {protocolVersion: 2, events: [event]}, 202);
+  const result = await push({eventId: randomUUID(), feature: 'pdv', entity: 'sale', operation: 'create',
+    entityLocalId: saleUuid, occurredAt: now, payload: {uuid: saleUuid, customerUuid: customer.localUuid,
+      cashSessionUuid: workspace.session.uuid, cashWorkspaceVersion: 3, saleType: 'fiado', paymentMethod: 'fiado',
+      finalCents: 10000, soldAt: now, receiptNumber: 'F-TEST', fiadoNote: {
+        version: 1, companyId, saleUuid, customerUuid: customer.localUuid, originalCents: 10000,
+        localUuid: randomUUID(), openingUuid: randomUUID(), dueAt: now, openedAt: now,
+      }}});
+  assert.equal(result.accepted.length, 1, JSON.stringify(result));
+  const receipt = (amountCents: number, paymentMethod = 'pix') => {
+    const uuid = randomUUID();
+    return {eventId: uuid, feature: 'pdv', entity: 'fiadoReceipt', operation: 'create',
+      entityLocalId: uuid, occurredAt: now, payload: {saleUuid, paymentUuid: uuid, cashMovementUuid: randomUUID(),
+        cashSessionUuid: workspace.session.uuid, cashWorkspaceVersion: 3, amountCents, appliedCents: amountCents,
+        creditGeneratedCents: 0, paymentMethod}};
+  };
+  return {owner, operator, otherTenant, companyId, customer, workspace, saleUuid, now, push, receipt};
+}
+
+test('conflito aparece no caixa, bloqueia fechamento normal e autoriza fechamento excepcional auditado', async () => {
+  const f = await financialFixture();
+  const first = f.receipt(7000), second = f.receipt(7000);
+  assert.equal((await f.push(first)).accepted.length, 1);
+  assert.equal((await f.push(second)).conflicts[0].code, 'FIADO_PAYMENT_EXCEEDS_BALANCE');
+  const open = await call(f.operator, 'GET', '/app/cash/workspace');
+  const conflictId = open.session.financialConflicts[0].id;
+  const path = `/app/cash/sessions/${open.session.uuid}/closure-requests`;
+  const requestId = randomUUID();
+  const counting = await call(f.operator, 'POST', path, {requestId, expectedRevision: open.session.revision,
+    countedBalanceCents: 0, localExpectedBalanceCents: 0});
+  const {generation, revision} = counting.session.closureRequest;
+  await call(f.operator, 'POST', `${path}/${requestId}/ack`, {generation, revision, drained: true}, 409);
+  const exception = {requestId: randomUUID(), generation, revision, reason: 'Conflito de Pix em conferência'};
+  const close = `${path}/${requestId}/close-exceptionally`;
+  await call(f.operator, 'POST', close, exception, 403);
+  await call(f.otherTenant, 'POST', close, exception, 404);
+  const closed = await call(f.owner, 'POST', close, exception);
+  assert.equal(closed.status, 'CLOSED_WITH_PENDING_RECONCILIATION');
+  assert.equal(closed.exceptionalClosure.actorUserId, f.owner.userId);
+  assert.deepEqual(closed.exceptionalClosure.pendingConflictIds, [conflictId]);
+  assert.deepEqual(await call(f.owner, 'POST', close, exception), closed);
+  const reversal = {requestId: randomUUID(), reason: 'Devolução solicitada após fechamento',
+    refundReference: 'pix-devolucao', refundConfirmed: true};
+  const reverse = await call(f.owner, 'POST', `/app/cash/fiado-payments/${first.eventId}/reverse`, reversal, 409);
+  assert.equal(reverse.error.code, 'FIADO_REVERSAL_CASH_CLOSED');
+  await call(f.operator, 'GET', '/app/cash/fiado-conflicts', undefined, 403);
+  const settle = `/app/cash/fiado-conflicts/${conflictId}/resolve`;
+  const proof = {requestId: randomUUID(), decision: 'NOT_RECEIVED', reason: 'Operadora de Pix confirmou falha', evidenceReference: 'extrato'};
+  await call(f.operator, 'POST', settle, proof, 403);
+  await call(f.otherTenant, 'POST', settle, proof, 404);
+  await call(f.operator, 'POST', `/sync/conflicts/${conflictId}/resolve`, {resolution: {}}, 409);
+  const reviewed = await call(f.owner, 'POST', settle, proof);
+  assert.equal(reviewed.funds, 'NOT_RECEIVED');
+  assert.equal((await f.push(second)).conflicts.length, 1);
+  const late = await f.push(f.receipt(1000));
+  assert.equal(late.conflicts[0].code, 'CASH_WORKSPACE_CLOSED');
+  const after = (await call(f.operator, 'GET', '/app/cash/workspace')).session;
+  assert.equal(after.status, 'CLOSED_WITH_PENDING_RECONCILIATION');
+  assert.deepEqual(after.closingDetails, closed.closingDetails);
+  assert.equal(after.financialConflicts.length, 1);
+  assert.equal(await prisma.cashEvent.count({where: {companyId: f.companyId}}), 1);
+  assert.equal(await prisma.customerCreditEntry.count({where: {companyId: f.companyId}}), 0);
+});
+
+test('cancelamento conciliado serializa com recebimento e preserva o resultado escolhido', async () => {
+  const f = await financialFixture();
+  const cancel = `/app/cash/fiado-sales/${f.saleUuid}/cancel`;
+  const input = {requestId: randomUUID(), reason: 'Cancelamento confirmado pelo proprietário'};
+  const payment = f.receipt(7000);
+  const sendCancel = () => fetch(`${base}${cancel}`, {method: 'POST',
+    headers: {Authorization: `Bearer ${f.owner.token}`, 'X-Client-Instance-Id': f.owner.client,
+      'Content-Type': 'application/json'}, body: JSON.stringify(input)});
+  const [result, pushed] = await Promise.all([sendCancel(), f.push(payment)]);
+  if (result.status === 200) {
+    assert.equal(pushed.conflicts[0].code, 'FIADO_SALE_INVALID');
+    assert.deepEqual(await call(f.owner, 'POST', cancel, input), await result.json());
+    const pull = await call(f.operator, 'GET', '/sync/pull?sinceVersion=0&features=pdv');
+    assert.equal(pull.changes.find((event: any) => event.entity === 'fiadoSaleCancellation').projection.status, 'canceled');
+  } else {
+    assert.equal(result.status, 409);
+    assert.equal(pushed.accepted.length, 1);
+    await call(f.owner, 'POST', cancel, input, 409);
+  }
+  const materialized = await prisma.fiadoPayment.count({where: {companyId: f.companyId}});
+  const cancellations = await prisma.financialEvent.count({where: {companyId: f.companyId, eventType: 'fiado_sale_cancellation'}});
+  assert.equal(materialized + cancellations, 1);
+});
+
+for (const used of [0, 4000, 7000]) {
+  test(`haver autorizado com consumo de ${used} centavos conserva lançamentos`, async () => {
+    const f = await financialFixture();
+    const account = await prisma.customerCreditAccount.create({data: {companyId: f.companyId,
+      customerLocalUuid: f.customer.localUuid, state: 'ACTIVE', revision: 1, initializedAt: new Date()}});
+    const entry = (kind: string, deltaCents: number, before: number, revision: number) =>
+      ({companyId: f.companyId, accountId: account.id, operationId: randomUUID(), kind, deltaCents,
+        balanceBeforeCents: before, balanceAfterCents: before + deltaCents, accountRevision: revision,
+        actorUserId: f.owner.userId, deviceId: f.owner.client});
+    await prisma.customerCreditEntry.create({data: entry('OPENING', 0, 0, 1)});
+    assert.equal((await f.push(f.receipt(7000))).accepted.length, 1);
+    assert.equal((await f.push(f.receipt(7000))).conflicts.length, 1);
+    const conflict = (await call(f.owner, 'GET', '/app/cash/fiado-conflicts')).items[0];
+    const path = `/app/cash/fiado-conflicts/${conflict.id}`;
+    const input = {requestId: randomUUID(), decision: 'CREDIT_AUTHORIZED', reason: 'Cliente autorizou destinação do Pix',
+      evidenceReference: 'extrato-confirmado', consentReference: 'aceite-cliente', receivedAmountCents: 7000,
+      fundsConfirmedInSourceCash: true};
+    const [first, replay] = await Promise.all([call(f.owner, 'POST', `${path}/resolve`, input),
+      call(f.owner, 'POST', `${path}/resolve`, input)]);
+    assert.equal(first.resolvedAt, replay.resolvedAt);
+    assert.equal(first.sale.confirmedOpenCents, 3000);
+    assert.equal((await prisma.customerCreditAccount.findUniqueOrThrow({where: {id: account.id}})).balanceCents, 7000);
+    if (used) await prisma.$transaction([
+      prisma.customerCreditEntry.create({data: entry('SALE_CONSUMPTION', -used, 7000, 3)}),
+      prisma.customerCreditAccount.update({where: {id: account.id}, data: {balanceCents: 7000 - used, revision: 3}}),
+    ]);
+    const reversal = {requestId: randomUUID(), reason: 'Devolução comprovada antes de uso',
+      refundReference: 'devolvido-pix', refundConfirmed: true};
+    const response = await call(f.owner, 'POST', `${path}/reverse-credit`, reversal, used ? 409 : 200);
+    if (used) assert.equal(response.error.code, 'CREDIT_POSSIBLY_CONSUMED');
+    else assert.deepEqual(await call(f.owner, 'POST', `${path}/reverse-credit`, reversal), response);
+    assert.equal((await prisma.customerCreditAccount.findUniqueOrThrow({where: {id: account.id}})).balanceCents, used ? 7000 - used : 0);
+    assert.equal(await prisma.customerCreditEntry.count({where: {companyId: f.companyId}}), 3);
+    assert.equal(await prisma.fiadoPayment.count({where: {companyId: f.companyId}}), 1);
   });
 }
 

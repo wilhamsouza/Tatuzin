@@ -33,6 +33,13 @@ export class FiadoReceiptMaterializer {
       return {outcome:'conflict',code:'FIADO_CASH_SESSION_UNVERIFIED',message:'Caixa do recebimento precisa de verificacao.'};
     }
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${context.company.id + ':fiado-payment:' + receiptUuid}, 0))::text`;
+    const dispute = await tx.syncConflict.findFirst({where: {
+      companyId: context.company.id, entity: 'fiadoReceipt', entityLocalId: receiptUuid,
+    }, select: {id: true}});
+    if (dispute) {
+      return {outcome: 'rejected', code: 'FIADO_RECEIPT_ALREADY_CONTESTED',
+        message: 'Identidade já registrada para conferência financeira.'};
+    }
     const identity = {companyId:context.company.id,localUuid:saleUuid};
     const sale = await tx.sale.findUnique({where:{companyId_localUuid:identity}}) ??
       (await tx.fiadoNote.findUnique({where:{companyId_saleUuid:{companyId:context.company.id,saleUuid}},select:{sale:true}}))?.sale;

@@ -523,7 +523,7 @@ class SqliteOperationalSyncQueueRepository
           errorCount++;
           break;
         case OperationalSyncQueueStatus.conflict:
-          conflictCount++;
+          if (row['financial_review_decision'] == null) conflictCount++;
           break;
       }
 
@@ -723,8 +723,32 @@ class SqliteOperationalSyncQueueRepository
     final database = await _appDatabase.database;
     final placeholders = List.filled(resolvedIds.length, '?').join(', ');
     final now = DateTime.now().toIso8601String();
-    return database.rawUpdate(
-      '''
+    return database.transaction((txn) async {
+      var reviewed = 0;
+      for (final conflict in conflicts.where(
+        (item) =>
+            item.entity == 'fiadoReceipt' &&
+            item.status == 'RESOLVED' &&
+            [
+              'NOT_RECEIVED',
+              'REFUNDED_EXTERNALLY',
+              'CREDIT_AUTHORIZED',
+            ].contains(item.financialDecision),
+      )) {
+        reviewed += await txn.update(
+          TableNames.operationalSyncEvents,
+          {
+            'financial_review_decision': conflict.financialDecision,
+            'updated_at': now,
+          },
+          where:
+              "entity = 'fiadoReceipt' AND status = 'conflict' AND financial_review_decision IS NULL AND event_id = ?",
+          whereArgs: [conflict.eventId],
+        );
+      }
+      return reviewed +
+          await txn.rawUpdate(
+            '''
       UPDATE ${TableNames.operationalSyncEvents}
       SET
         status = ?,
@@ -736,13 +760,14 @@ class SqliteOperationalSyncQueueRepository
         updated_at = ?
       WHERE status = ? AND entity <> 'fiadoReceipt' AND conflict_id IN ($placeholders)
       ''',
-      <Object?>[
-        OperationalSyncQueueStatus.duplicate.storageValue,
-        now,
-        OperationalSyncQueueStatus.conflict.storageValue,
-        ...resolvedIds,
-      ],
-    );
+            <Object?>[
+              OperationalSyncQueueStatus.duplicate.storageValue,
+              now,
+              OperationalSyncQueueStatus.conflict.storageValue,
+              ...resolvedIds,
+            ],
+          );
+    });
   }
 
   Future<void> _markTerminal({

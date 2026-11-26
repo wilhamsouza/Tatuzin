@@ -151,6 +151,7 @@ class FiadoDetailPage extends ConsumerWidget {
                                 'accepted' || 'duplicate' => 'Confirmado',
                                 'conflict' => 'Em conflito',
                                 'rejected' => 'Rejeitado',
+                                'reviewed' => 'Conferido administrativamente',
                                 _ => 'Aguardando sincronização',
                               },
                             if (entry.paymentMethod != null)

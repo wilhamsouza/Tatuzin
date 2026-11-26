@@ -9,6 +9,7 @@ const List<MigrationStep> futureMigrationSteps = <MigrationStep>[
   MigrationStep(version: 40, up: _createVersion40Schema),
   MigrationStep(version: 41, up: _createVersion41Schema),
   MigrationStep(version: 42, up: _createVersion42Schema),
+  MigrationStep(version: 43, up: _createVersion43Schema),
 ];
 
 Future<void> _createVersion38Schema(DatabaseExecutor db) async {
@@ -156,5 +157,20 @@ Future<void> _createVersion42Schema(DatabaseExecutor db) async {
   );
   await db.execute(
     'ALTER TABLE ${TableNames.fiadoLancamentos} ADD COLUMN confirmed_by_pull INTEGER NOT NULL DEFAULT 0',
+  );
+}
+
+Future<void> _createVersion43Schema(DatabaseExecutor db) async {
+  await db.execute(
+    'ALTER TABLE ${TableNames.operationalSyncEvents} ADD COLUMN financial_review_decision TEXT',
+  );
+  await db.execute(
+    'ALTER TABLE ${TableNames.fiado} ADD COLUMN confirmed_ledger_revision INTEGER',
+  );
+  await db.execute(
+    'ALTER TABLE ${TableNames.fiadoLancamentos} ADD COLUMN reverses_payment_uuid TEXT',
+  );
+  await db.execute(
+    'CREATE UNIQUE INDEX idx_fiado_reversed_payment ON ${TableNames.fiadoLancamentos}(reverses_payment_uuid)',
   );
 }

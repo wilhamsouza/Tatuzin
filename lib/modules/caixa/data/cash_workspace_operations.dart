@@ -65,7 +65,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
   ) async {
     final rows = await db.query(
       TableNames.operationalSyncEvents,
-      where: "status NOT IN ('accepted', 'duplicate')",
+      where:
+          "status NOT IN ('accepted', 'duplicate') AND financial_review_decision IS NULL",
       orderBy: 'id',
     );
     return rows.where((row) {
@@ -81,6 +82,9 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     }).toList();
   }
 
+  bool _isClosedWorkspace(Object? status) =>
+      status == 'CLOSED' || status == 'CLOSED_WITH_PENDING_RECONCILIATION';
+
   Future<int> _pendingCashDelta(DatabaseExecutor db, String uuid) async {
     final workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     final confirmed = (workspace['confirmedMovementUuids'] as List? ?? [])
@@ -90,7 +94,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     var delta = 0;
     final rows = await db.query(
       TableNames.operationalSyncEvents,
-      where: "entity IN ('cashMovement', 'fiadoReceipt')",
+      where:
+          "entity IN ('cashMovement', 'fiadoReceipt') AND financial_review_decision IS NULL",
     );
     for (final row in rows) {
       final payload =
@@ -138,7 +143,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     final raw = row['cash_workspace_json'];
     if (raw == null) return row;
     final workspace = jsonDecode(raw as String) as Map<String, dynamic>;
-    final closed = workspace['status'] == 'CLOSED';
+    final closed = _isClosedWorkspace(workspace['status']);
     final confirmed = workspace['expectedBalanceCents'] as int?;
     return {
       ...row,
@@ -271,7 +276,9 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           pending['status'] == 'LOCAL_PENDING' &&
           pending['sent'] != true &&
           request['requestId'] != pending['requestId'];
-      if (status != 'CLOSED' && request.isNotEmpty && !unsentReconfirmation) {
+      if (!_isClosedWorkspace(status) &&
+          request.isNotEmpty &&
+          !unsentReconfirmation) {
         await CashWorkspaceStore.write(txn, 'cash.pending:$uuid', {
           ...pending,
           ...request,
@@ -279,12 +286,12 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           'status': request['status'] ?? status,
           'sent': true,
         });
-      } else if (status != 'CLOSED' &&
+      } else if (!_isClosedWorkspace(status) &&
           unsentReconfirmation &&
           request.isNotEmpty) {
         status = 'PENDING_SYNC';
       } else if (pending.isNotEmpty &&
-          pending['status'] != 'CLOSED' &&
+          !_isClosedWorkspace(pending['status']) &&
           status == 'OPEN') {
         status = pending['status'] == 'REVIEW_REQUIRED'
             ? 'REVIEW_REQUIRED'
@@ -331,14 +338,16 @@ extension CashWorkspaceOperations on SqliteCashRepository {
       final expected = confirmedBalance == null
           ? (existing?['saldo_esperado_centavos'] as int? ?? 0)
           : confirmedBalance +
-                (status == 'CLOSED' ? 0 : await _pendingCashDelta(txn, uuid));
+                (_isClosedWorkspace(status)
+                    ? 0
+                    : await _pendingCashDelta(txn, uuid));
       final values = <String, Object?>{
         'troco_inicial_centavos': server['openingBalanceCents'] as int? ?? 0,
         'aguardando_confirmacao_troco_inicial': 0,
         'saldo_esperado_centavos': expected,
         'saldo_final_centavos': expected,
-        'status': status == 'CLOSED' ? 'fechado' : 'aberto',
-        'fechada_em': status == 'CLOSED'
+        'status': _isClosedWorkspace(status) ? 'fechado' : 'aberto',
+        'fechada_em': _isClosedWorkspace(status)
             ? (server['closedAt'] as String? ??
                   DateTime.now().toIso8601String())
             : null,
@@ -369,11 +378,11 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           whereArgs: [id],
         );
       }
-      if (status == 'CLOSED') {
+      if (_isClosedWorkspace(status)) {
         final sameRequest = pending['requestId'] == request['requestId'];
         if (pending.isNotEmpty &&
             !sameRequest &&
-            pending['status'] != 'CLOSED') {
+            !_isClosedWorkspace(pending['status'])) {
           final draft = await CashWorkspaceStore.read(
             txn,
             'cash.draft:$_draftOwner:close:$uuid',
@@ -404,7 +413,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         await CashWorkspaceStore.write(txn, 'cash.pending:$uuid', {
           if (sameRequest) ...pending,
           ...request,
-          'status': 'CLOSED',
+          'status': status,
         });
         await CashWorkspaceStore.write(
           txn,
@@ -525,7 +534,6 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     final row = await CashDatabaseSupport.getOpenSessionRow(db);
     if (row == null) return;
     final uuid = row['uuid'] as String;
-    if ((await _unresolvedWorkspaceEvents(db, uuid)).isNotEmpty) return;
     var pending = await CashWorkspaceStore.read(db, 'cash.pending:$uuid');
     var workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     if (pending['status'] == 'LOCAL_PENDING' && pending['sent'] != true) {

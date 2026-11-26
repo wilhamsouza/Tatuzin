@@ -113,6 +113,12 @@ export class SalesService {
     // The conditional update serializes competing cancellations on the sale row.
     // A replay returns the timestamp of the first successful cancellation.
     const canceled = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${companyId} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId, id: saleId, paymentType: 'fiado',
+        OR: [{fiadoNotes: {some: {companyId}}}, {fiadoPayments: {some: {companyId}}}]}});
+      if (managed) {
+        throw new AppError('Venda de fiado exige cancelamento conciliado.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
       await tx.sale.updateMany({
         where: { companyId, id: saleId, localUuid: input.localUuid, status: { not: 'canceled' } },
         data: { status: 'canceled', canceledAt: new Date(input.canceledAt) },

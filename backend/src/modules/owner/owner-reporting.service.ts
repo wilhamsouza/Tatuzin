@@ -798,6 +798,13 @@ export class OwnerReportingService {
     const result = await prisma.$transaction(async (tx) => {
       const workspaceSession=await tx.cashSession.findFirst({where:{id:cashSessionId,companyId:context.company.id},select:{workspaceVersion:true}});
       if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
+        paymentType: 'fiado', OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}}]}});
+      if (managed) {
+        throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
       const sale = await tx.sale.findFirst({
         where: {
           id: saleId,
@@ -912,6 +919,13 @@ export class OwnerReportingService {
     const result = await prisma.$transaction(async (tx) => {
       const workspaceSession=await tx.cashSession.findFirst({where:{id:cashSessionId,companyId:context.company.id},select:{workspaceVersion:true}});
       if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
+        paymentType: 'fiado', OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}}]}});
+      if (managed) {
+        throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
       const sale = await tx.sale.findFirst({
         where: {
           id: saleId,

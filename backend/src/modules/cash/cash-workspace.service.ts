@@ -1,3 +1,4 @@
+import { pendingCashFiado, requireFinancialReview } from '../fiado/fiado-conflict.service';
 import { randomUUID } from 'node:crypto';
 import type { CashSession, Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -16,8 +17,16 @@ export const workspaceOpenSchema=z.object({requestId:z.string().uuid(),openingBa
 export const workspaceJoinSchema=z.object({requestId:z.string().uuid()}).strict();
 export const workspaceCloseSchema=z.object({requestId:z.string().uuid(),expectedRevision:cents,countedBalanceCents:cents,localExpectedBalanceCents:signedCents.nullable().optional(),reason:z.string().trim().max(500).optional(),notes:z.string().trim().max(2000).optional(),...countFields}).strict();
 export const workspaceAckSchema=z.object({generation:cents.positive(),revision:cents,drained:z.literal(true)}).strict();
+export const exceptionalClosureSchema = z.object({
+ requestId: z.string().uuid(),
+ generation: cents.positive(),
+ revision: cents,
+ reason: z.string().trim().min(8).max(500),
+}).strict();
+const closedWithPending = 'CLOSED_WITH_PENDING_RECONCILIATION';
 const activeStates=['PENDING_SYNC','REVIEW_REQUIRED'];
 type Tx=Prisma.TransactionClient;
+type WriteClosure = Prisma.CashClosureRequestGetPayload<{}>;
 type CloseInput=z.infer<typeof workspaceCloseSchema>;
 
 function deny(message:string,code='CASH_WORKSPACE_FORBIDDEN',status=403):never {throw new AppError(message,status,code);}
@@ -149,11 +158,21 @@ export class CashWorkspaceService {
    const session=await ownSession(tx,context,uuid);id=session.id;
    const closure=await tx.cashClosureRequest.findUnique({where:{companyId_requestId:{companyId:context.company.id,requestId}}});
    if(!closure||closure.sessionId!==session.id)deny('Conferencia nao encontrada.','CASH_CLOSURE_NOT_FOUND',404);
-   if(closure.status==='CLOSED'&&session.status==='closed')return;
+   if(['CLOSED',closedWithPending].includes(closure.status)&&session.status==='closed')return;
    if(closure.status==='SUPERSEDED'||closure.generation!==input.generation||closure.ledgerRevision!==input.revision||session.workspaceRevision!==input.revision)deny('Geracao da conferencia mudou. Atualize antes de confirmar sync.','CASH_CLOSURE_GENERATION_CONFLICT',409);
    if(closure.status==='REVIEW_REQUIRED')deny('Saldo mudou. Nova conferencia obrigatoria.','CASH_CLOSURE_REVIEW_REQUIRED',409);
    if(session.status!=='open')deny('Caixa ja concluido.','CASH_WORKSPACE_CLOSED',409);
-   const unresolved=await tx.syncEvent.count({where:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,status:{in:['PENDING','FAILED','CONFLICT','REJECTED']}}});
+   if ((await pendingCashFiado(tx, session)).length > 0) {
+    deny('Caixa tem recebimentos contestados.', 'CASH_FINANCIAL_RECONCILIATION_REQUIRED', 409);
+   }
+   const unresolved=await tx.syncEvent.count({where:{
+    companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,
+    status:{in:['PENDING','FAILED','CONFLICT','REJECTED']},
+    OR: [{entity: {not: 'fiadoReceipt'}}, {
+     entity: 'fiadoReceipt', payload: {path: ['cashSessionUuid'], equals: uuid},
+     OR: [{conflict: null}, {conflict: {status: {not: 'RESOLVED'}}}],
+    }],
+   }});
    if(unresolved)deny('Aparelho possui eventos pendentes ou em conflito.','CASH_DEVICE_NOT_DRAINED',409);
    const expected=await cashWorkspaceExpected(tx,session);
    if(expected!==closure.expectedBalanceCents){await invalidateCashWorkspaceClosure(tx,session,false);return;}
@@ -163,12 +182,58 @@ export class CashWorkspaceService {
    const acks=await tx.cashClosureAck.findMany({where:{closureId:closure.id,generation:closure.generation,ledgerRevision:closure.ledgerRevision}});
    if(!participants.every(p=>acks.some(a=>a.deviceId===p.deviceId)))return;
    // This lock is also acquired by every V3 operational write, preventing a final-ack/write race.
-   const policy=originalPolicy(session);const original=asRecord(closure.originalCount);
-   const closingDetails={version:2,sessionUuid:session.localUuid,expectedBalanceCents:expected,countedBalanceCents:closure.countedBalanceCents,differenceCents:closure.countedBalanceCents-expected,...policy,...(closure.reason?{reason:closure.reason}:{}),...(closure.notes?{notes:closure.notes}:{}),...(Array.isArray(original.denominations)?{denominations:original.denominations}:{}),...(typeof original.coinsCents==='number'?{coinsCents:original.coinsCents}:{})};
-   await tx.cashSession.update({where:{id:session.id},data:{status:'closed',closedAt:new Date(),expectedBalanceCents:expected,closingBalanceCents:closure.countedBalanceCents,payload:{...asRecord(session.payload),closingDetails,closureRequestId:closure.requestId,closureGeneration:closure.generation}}});
-   await tx.cashClosureRequest.update({where:{id:closure.id},data:{status:'CLOSED'}});
+   await this.freezeClosure(tx, session, closure, expected);
   });
   return this.get(context,id);
+ }
+
+ async closeExceptionally(context: AppContext, uuid: string, closureId: string, raw: unknown) {
+  requireFinancialReview(context);
+  const input = exceptionalClosureSchema.parse(raw);
+  return prisma.$transaction(async tx => {
+   const companyId = context.company.id;
+   const candidate = await tx.cashSession.findFirst({where: {companyId, localUuid: uuid, workspaceVersion: 3}});
+   if (!candidate) deny('Caixa não encontrado.', 'CASH_WORKSPACE_NOT_FOUND', 404);
+   const session = await lockCashWorkspaceSession(tx, candidate.id, companyId);
+   if (!session) deny('Caixa não encontrado.', 'CASH_WORKSPACE_NOT_FOUND', 404);
+   const closure = await tx.cashClosureRequest.findUnique({where: {companyId_requestId: {companyId, requestId: closureId}}});
+   if (!closure || closure.sessionId !== session.id) deny('Conferência não encontrada.', 'CASH_CLOSURE_NOT_FOUND', 404);
+   const audit = {...input, actorUserId: context.user.id, actorDeviceId: context.device.id};
+   if (session.status === 'closed') {
+    const previous = asRecord(asRecord(session.payload).exceptionalClosure);
+    if (closure.status !== closedWithPending || !Object.entries(audit).every(([key, value]) => previous[key] === value)) {
+     deny('Caixa já concluído.', 'CASH_WORKSPACE_CLOSED', 409);
+    }
+    return this.serialize(tx, session, true);
+   }
+   if (closure.status !== 'PENDING_SYNC' || input.revision !== session.workspaceRevision ||
+       closure.ledgerRevision !== input.revision || closure.generation !== input.generation) {
+    deny('Nova conferência obrigatória.', 'CASH_CLOSURE_REVIEW_REQUIRED', 409);
+   }
+   const pending = await pendingCashFiado(tx, session);
+   const participants = await tx.cashWorkspaceParticipant.findMany({where: {sessionId: session.id}});
+   const unacknowledged = participants.filter(p => p.lastAckGeneration !== closure.generation).map(p => p.deviceId);
+   if (!pending.length && !unacknowledged.length) {
+    deny('Caixa apto ao fechamento normal.', 'CASH_EXCEPTION_NOT_NEEDED', 409);
+   }
+   const expected = await cashWorkspaceExpected(tx, session);
+   if (expected !== closure.expectedBalanceCents) {
+    deny('Saldo mudou. Nova conferência obrigatória.', 'CASH_CLOSURE_REVIEW_REQUIRED', 409);
+   }
+   const updated = await this.freezeClosure(tx, session, closure, expected, {
+    ...audit, pendingConflictIds: pending.map(conflict => conflict.id), unacknowledgedDeviceIds: unacknowledged,
+   });
+   return this.serialize(tx, updated, true);
+  });
+ }
+
+ private async freezeClosure(tx: Tx, session: CashSession, closure: WriteClosure,
+   expected: number, exceptionalClosure?: Prisma.InputJsonObject) {
+   const policy=originalPolicy(session);const original=asRecord(closure.originalCount);
+   const closingDetails={version:2,sessionUuid:session.localUuid,expectedBalanceCents:expected,countedBalanceCents:closure.countedBalanceCents,differenceCents:closure.countedBalanceCents-expected,...policy,...(closure.reason?{reason:closure.reason}:{}),...(closure.notes?{notes:closure.notes}:{}),...(Array.isArray(original.denominations)?{denominations:original.denominations}:{}),...(typeof original.coinsCents==='number'?{coinsCents:original.coinsCents}:{})};
+   const updated = await tx.cashSession.update({where:{id:session.id},data:{status:'closed',closedAt:new Date(),expectedBalanceCents:expected,closingBalanceCents:closure.countedBalanceCents,payload:{...asRecord(session.payload),closingDetails,closureRequestId:closure.requestId,closureGeneration:closure.generation,...(exceptionalClosure ? {exceptionalClosure} : {})}}});
+   await tx.cashClosureRequest.update({where:{id:closure.id},data:{status:exceptionalClosure ? closedWithPending : 'CLOSED'}});
+   return updated;
  }
  async ownerWorkspace(context:AppContext) {
   if(!['OWNER','ADMIN'].includes(context.membership.role)||!hasEmployeePermission(context.membership.permissions,'reports.advanced'))deny('Sem permissao para relatorios de caixa.');
@@ -177,13 +242,14 @@ export class CashWorkspaceService {
   const selectedIds=await tx.$queryRaw<Array<{id:string}>>`SELECT DISTINCT ON ("userId") "id" FROM "CashSession" WHERE "companyId"=${context.company.id} AND "workspaceVersion"=3 ORDER BY "userId", CASE WHEN "status"='open' THEN 0 ELSE 1 END, "createdAt" DESC, "id" DESC`;
   const sessions=await tx.cashSession.findMany({where:{companyId:context.company.id,id:{in:selectedIds.map(row=>row.id)}},include:{user:{select:{id:true,name:true}},participants:{include:{device:{select:{deviceLabel:true}}},orderBy:{joinedAt:'asc'}},closureRequests:{where:{status:{not:'SUPERSEDED'}},orderBy:{generation:'desc'},take:1}}});
   const movements=await tx.cashEvent.findMany({where:{companyId:context.company.id,cashSessionId:{in:sessions.filter(s=>s.status==='open').map(s=>s.id)}}});
-  const employees=sessions.map(selected=>{
+  const employees=await Promise.all(sessions.map(async selected=>{
    const expected=selected.status==='closed'?selected.expectedBalanceCents:cashWorkspaceLedgerExpected(selected.openingBalanceCents,movements.filter(event=>event.cashSessionId===selected.id));
-   const dto=this.dto(selected,selected.participants,selected.closureRequests[0]??null,expected,true);
-   return {employee:{id:selected.userId,name:selected.user?.name??'Funcionario'},activeSessionId:selected.status==='open'?selected.id:null,sessionUuid:selected.localUuid,sessionIds:[selected.id],status:dto.status,expectedBalanceCents:dto.expectedBalanceCents,countedBalanceCents:dto.closureRequest?.countedBalanceCents??null,differenceCents:dto.closureRequest?.differenceCents??null,participants:dto.participants,pendingReasons:dto.status==='REVIEW_REQUIRED'?['BALANCE_CHANGED_RECONFIRM_REQUIRED']:dto.status==='PENDING_SYNC'?['AWAITING_PARTICIPANT_SYNC']:[],revision:dto.revision,closureRequest:dto.closureRequest,canReview:selected.status==='closed'&&canReviewCash(context)};
-  });
+   const pendingFinance = await pendingCashFiado(tx, selected);
+   const dto=this.dto(selected,selected.participants,selected.closureRequests[0]??null,expected,true,pendingFinance);
+   return {employee:{id:selected.userId,name:selected.user?.name??'Funcionario'},activeSessionId:selected.status==='open'?selected.id:null,sessionUuid:selected.localUuid,sessionIds:[selected.id],status:dto.status,expectedBalanceCents:dto.expectedBalanceCents,countedBalanceCents:dto.closureRequest?.countedBalanceCents??null,differenceCents:dto.closureRequest?.differenceCents??null,participants:dto.participants,pendingReasons:[...(dto.status==='REVIEW_REQUIRED'?['BALANCE_CHANGED_RECONFIRM_REQUIRED']:dto.status==='PENDING_SYNC'?['AWAITING_PARTICIPANT_SYNC']:[]), ...(pendingFinance.length ? ['FINANCIAL_RECONCILIATION_REQUIRED'] : [])],financialConflicts:pendingFinance,exceptionalClosure:dto.exceptionalClosure,revision:dto.revision,closureRequest:dto.closureRequest,canCloseExceptionally:dto.closureRequest?.status==='PENDING_SYNC'&&hasEmployeePermission(context.membership.permissions,'employees.manage'),canReview:selected.status==='closed'&&canReviewCash(context)};
+  }));
   const legacySessions=await tx.cashSession.count({where:{companyId:context.company.id,workspaceVersion:{not:3}}});
-  return {version:3,summary:{openEmployees:employees.filter(e=>e.status!=='CLOSED').length,pendingEmployees:employees.filter(e=>['PENDING_SYNC','REVIEW_REQUIRED'].includes(e.status)).length,totalExpectedBalanceCents:employees.filter(e=>e.status!=='CLOSED').reduce((sum,e)=>sum+(e.expectedBalanceCents??0),0),confirmedCountedBalanceCents:employees.filter(e=>e.status==='CLOSED').reduce((sum,e)=>sum+(e.countedBalanceCents??0),0),legacySessions,expectedScope:'ACTIVE_EMPLOYEE_REGISTERS',confirmedCountedScope:'LATEST_CLOSED_PER_EMPLOYEE_WITHOUT_ACTIVE_REGISTER'},employees,legacySessionsPresent:legacySessions>0};
+  return {version:3,summary:{openEmployees:employees.filter(e=>e.activeSessionId !== null).length,pendingEmployees:employees.filter(e=>['PENDING_SYNC','REVIEW_REQUIRED',closedWithPending].includes(e.status)||e.financialConflicts.length>0).length,totalExpectedBalanceCents:employees.filter(e=>e.activeSessionId !== null).reduce((sum,e)=>sum+(e.expectedBalanceCents??0),0),confirmedCountedBalanceCents:employees.filter(e=>e.status==='CLOSED').reduce((sum,e)=>sum+(e.countedBalanceCents??0),0),legacySessions,expectedScope:'ACTIVE_EMPLOYEE_REGISTERS',confirmedCountedScope:'LATEST_CLOSED_PER_EMPLOYEE_WITHOUT_ACTIVE_REGISTER'},employees,legacySessionsPresent:legacySessions>0};
   },{isolationLevel:'RepeatableRead'});
  }
  private async serialize(tx:Tx,session:CashSession,manager:boolean) {
@@ -191,10 +257,13 @@ export class CashWorkspaceService {
   const closure=await tx.cashClosureRequest.findFirst({where:{sessionId:session.id,status:{not:'SUPERSEDED'}},orderBy:{generation:'desc'}});
   const movements=await tx.cashEvent.findMany({where:{companyId:session.companyId,cashSessionId:session.id}});
   const expected=session.status==='closed'?session.expectedBalanceCents:cashWorkspaceLedgerExpected(session.openingBalanceCents,movements);
-  return {...this.dto(session,participants,closure,expected,manager),confirmedMovementUuids:movements.map(movement=>movement.localUuid)};
+  const pendingFinance = await pendingCashFiado(tx, session);
+  return {...this.dto(session,participants,closure,expected,manager,pendingFinance),confirmedMovementUuids:movements.map(movement=>movement.localUuid)};
  }
- private dto(session:CashSession,participants:Array<{deviceId:string;lastAckGeneration:number|null;device:{deviceLabel:string|null}}>,closure:{requestId:string;generation:number;ledgerRevision:number;status:string;countedBalanceCents:number;expectedBalanceCents:number;differenceCents:number;reason:string|null}|null,expected:number|null,manager:boolean) {
+ private dto(session:CashSession,participants:Array<{deviceId:string;lastAckGeneration:number|null;device:{deviceLabel:string|null}}>,closure:{requestId:string;generation:number;ledgerRevision:number;status:string;countedBalanceCents:number;expectedBalanceCents:number;differenceCents:number;reason:string|null}|null,expected:number|null,manager:boolean,financialConflicts: Awaited<ReturnType<typeof pendingCashFiado>>) {
   const policy=originalPolicy(session);const visible=manager||!policy.blindClosureEnabled||session.status==='closed';
-  return {closingDetails:session.status==='closed'?(asRecord(session.payload).closingDetails??null):null,uuid:session.localUuid,id:session.id,openedAt:session.openedAt?.toISOString()??null,closedAt:session.closedAt?.toISOString()??null,employeeId:session.userId,status:session.status==='closed'?'CLOSED':closure?.status??'OPEN',revision:session.workspaceRevision,openingBalanceCents:session.openingBalanceCents,expectedBalanceCents:visible?expected:null,...policy,participants:participants.map(p=>({deviceId:p.deviceId,name:p.device.deviceLabel,lastAckGeneration:p.lastAckGeneration})),closureRequest:closure?{requestId:closure.requestId,generation:closure.generation,revision:closure.ledgerRevision,status:closure.status,countedBalanceCents:closure.countedBalanceCents,expectedBalanceCents:visible?closure.expectedBalanceCents:null,differenceCents:visible?closure.differenceCents:null,reason:closure.reason}:null};
+  const exceptionalClosure = asRecord(session.payload).exceptionalClosure ?? null;
+  const closedStatus = exceptionalClosure || financialConflicts.length ? closedWithPending : 'CLOSED';
+  return {financialConflicts,exceptionalClosure,closingDetails:session.status==='closed'?(asRecord(session.payload).closingDetails??null):null,uuid:session.localUuid,id:session.id,openedAt:session.openedAt?.toISOString()??null,closedAt:session.closedAt?.toISOString()??null,employeeId:session.userId,status:session.status==='closed'?closedStatus:closure?.status??'OPEN',revision:session.workspaceRevision,openingBalanceCents:session.openingBalanceCents,expectedBalanceCents:visible?expected:null,...policy,participants:participants.map(p=>({deviceId:p.deviceId,name:p.device.deviceLabel,lastAckGeneration:p.lastAckGeneration})),closureRequest:closure?{requestId:closure.requestId,generation:closure.generation,revision:closure.ledgerRevision,status:closure.status,countedBalanceCents:closure.countedBalanceCents,expectedBalanceCents:visible?closure.expectedBalanceCents:null,differenceCents:visible?closure.differenceCents:null,reason:closure.reason}:null};
  }
 }
