@@ -53,8 +53,9 @@ class SqliteOperationalSyncProjectionApplier
               change.projection?.containsKey('fiadoNote') == true));
 
   Future<void> _applyVerifiedFiado(OperationalSyncPulledEvent change) async {
-    if (change.projection == null)
+    if (change.projection == null) {
       throw StateError('Projeção de fiado indisponível.');
+    }
     await apply(change);
     if (change.entity != 'fiadoReceipt' &&
         change.projection!['fiadoNote'] == null &&
@@ -64,8 +65,9 @@ class SqliteOperationalSyncProjectionApplier
         'SELECT f.id FROM ${TableNames.fiado} f JOIN ${TableNames.vendas} v ON v.id=f.venda_id WHERE v.uuid=?',
         [change.projection!['localUuid']],
       );
-      if (rows.isEmpty)
+      if (rows.isEmpty) {
         throw StateError('Abertura histórica aguarda conferência na origem.');
+      }
     }
   }
 
@@ -85,6 +87,17 @@ class SqliteOperationalSyncProjectionApplier
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
       return false;
     }
+  }
+
+  Future<bool> hasPendingFiado() async {
+    final db = await _appDatabase.database;
+    return (await db.query(
+      'fiado_pull_pending',
+      columns: ['server_version'],
+      where: 'company_id=? AND applied_at IS NULL',
+      whereArgs: [_companyRemoteId],
+      limit: 1,
+    )).isNotEmpty;
   }
 
   Future<int> retryPendingFiado(OperationalSyncRemoteDataSource remote) async {
@@ -107,7 +120,9 @@ class SqliteOperationalSyncProjectionApplier
       try {
         // A recovered historical sale or a missing receipt projection may have
         // gained evidence since its envelope was first persisted.
-        if (change.projection == null || change.entity != 'fiadoReceipt') {
+        if (change.projection == null ||
+            change.entity != 'fiadoReceipt' ||
+            row['last_attempt'] != null) {
           final page = await remote.pullChanges(
             sinceVersion: (BigInt.parse(version) - BigInt.one).toString(),
             features: [change.feature],
@@ -176,6 +191,7 @@ class SqliteOperationalSyncProjectionApplier
           await _applyOperationalOrderItem(txn, change, projection);
           break;
         case 'sale':
+        case 'fiadoNoteRecovery':
           await _applySale(txn, change, projection);
           break;
         case 'saleCustomerAssignment':
@@ -639,6 +655,9 @@ class SqliteOperationalSyncProjectionApplier
         : await db.query(
             TableNames.vendas,
             columns: const [
+              'status',
+              'tipo_venda',
+              'valor_final_centavos',
               'valor_recebido_imediato_centavos',
               'haver_utilizado_centavos',
               'haver_gerado_centavos',
@@ -671,6 +690,14 @@ class SqliteOperationalSyncProjectionApplier
         _int(change.payload['totalCents']) ??
         _int(change.payload['amountCents']) ??
         0;
+    if (projection.containsKey('fiadoNote') &&
+        existingRow != null &&
+        (existingRow['status'] != 'ativa' ||
+            existingRow['tipo_venda'] != 'fiado' ||
+            existingRow['cliente_id'] != saleClientId ||
+            existingRow['valor_final_centavos'] != finalAmountCents)) {
+      throw StateError('A venda local diverge da abertura de fiado.');
+    }
     final subtotalCents =
         _int(totals['subtotalCents']) ??
         _int(projection['subtotalCents']) ??
@@ -777,6 +804,24 @@ class SqliteOperationalSyncProjectionApplier
           finalAmountCents < 0) {
         throw StateError('A abertura do fiado diverge da venda.');
       }
+      final actual = (await db.query(
+        TableNames.vendas,
+        columns: ['uuid'],
+        where: 'id=?',
+        whereArgs: [localId],
+      )).single['uuid'];
+      if (actual != localUuid) {
+        if (actual != projection['materializedSaleUuid'] ||
+            await _findIdByUuid(db, TableNames.vendas, localUuid) != null) {
+          throw StateError('Identidade da venda local requer conferência.');
+        }
+        await db.update(
+          TableNames.vendas,
+          {'uuid': localUuid},
+          where: 'id=?',
+          whereArgs: [localId],
+        );
+      }
       await _applyFiadoOpening(db, note, localId, saleClientId);
     }
   }
@@ -789,8 +834,9 @@ class SqliteOperationalSyncProjectionApplier
   ) async {
     String field(String name) {
       final value = note[name];
-      if (value is! String || value.trim().isEmpty)
+      if (value is! String || value.trim().isEmpty) {
         throw StateError('Nota sem $name.');
+      }
       return value;
     }
 
@@ -834,6 +880,9 @@ class SqliteOperationalSyncProjectionApplier
         throw StateError('A abertura remota diverge do histórico local.');
       }
       return;
+    }
+    if (await _findIdByUuid(db, TableNames.fiadoLancamentos, opening) != null) {
+      throw StateError('Identidade da abertura já usada em outro lançamento.');
     }
     final id = await db.insert(TableNames.fiado, {
       'uuid': uuid,

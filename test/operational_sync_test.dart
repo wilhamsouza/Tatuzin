@@ -1698,6 +1698,73 @@ void main() {
       expect(applier.applied.single.eventId, 'sale-first-page-before-failure');
     });
 
+    test(
+      'cursor só avança após persistir o recebimento sem nota e permite vendas seguintes',
+      () async {
+        final app = _newIsolatedDatabase('fiado-checkpoint');
+        addTearDown(() => _disposeIsolatedDatabase(app));
+        final db = await app.database;
+        final queue = SqliteOperationalSyncQueueRepository(app);
+        final receipt = _pulledChange(
+          entity: 'fiadoReceipt',
+          eventId: 'receipt',
+          serverVersion: '1',
+          projection: {
+            'companyId': 'tenant',
+            'paymentUuid': 'receipt',
+            'saleUuid': 'missing',
+            'customerUuid': 'customer',
+            'amountCents': 50,
+            'occurredAt': '2026-05-05T10:00:00Z',
+            'paymentMethod': 'pix',
+          },
+        );
+        final sale = _pulledChange(
+          entity: 'sale',
+          eventId: 'next',
+          serverVersion: '2',
+          projection: {
+            'localUuid': 'next',
+            'entityServerId': 'next-id',
+            'status': 'active',
+          },
+        );
+        final runner = OperationalSyncRunner(
+          queueRepository: queue,
+          remoteDataSource: _FakeOperationalSyncRemoteDataSource(
+            pullResponse: OperationalSyncPullResponse(
+              currentServerVersion: '2',
+              nextSinceVersion: '2',
+              hasMore: false,
+              events: [receipt, sale],
+            ),
+          ),
+          projectionApplier: SqliteOperationalSyncProjectionApplier(
+            appDatabase: app,
+            companyRemoteId: 'tenant',
+          ),
+          snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+            version: '0',
+          ),
+          shouldContinue: () => true,
+          onCacheSnapshotChanged: () {},
+        );
+        await db.execute(
+          "CREATE TEMP TRIGGER fail_inbox BEFORE INSERT ON fiado_pull_pending BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END",
+        );
+        expect((await runner.run(retryOnly: false)).pullFailed, isTrue);
+        expect(await queue.readCheckpoint(), '0');
+        await db.execute('DROP TRIGGER fail_inbox');
+        expect((await runner.run(retryOnly: false)).pullFailed, isTrue);
+        expect(await queue.readCheckpoint(), '2');
+        expect((await db.query(TableNames.vendas)).single['uuid'], 'next');
+        expect(
+          (await db.query('fiado_pull_pending')).single['applied_at'],
+          isNull,
+        );
+      },
+    );
+
     test('hasMore true sem changes nao gera loop infinito', () async {
       final queue = _MemoryOperationalSyncQueueRepository();
       final remote = _FakeOperationalSyncRemoteDataSource(

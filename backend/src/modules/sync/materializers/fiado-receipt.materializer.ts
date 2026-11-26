@@ -32,7 +32,9 @@ export class FiadoReceiptMaterializer {
       return {outcome:'conflict',code:'FIADO_CASH_SESSION_UNVERIFIED',message:'Caixa do recebimento precisa de verificacao.'};
     }
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${context.company.id + ':fiado-payment:' + receiptUuid}, 0))::text`;
-    const sale = await tx.sale.findUnique({where:{companyId_localUuid:{companyId:context.company.id,localUuid:saleUuid}}});
+    const identity = {companyId:context.company.id,localUuid:saleUuid};
+    const sale = await tx.sale.findUnique({where:{companyId_localUuid:identity}}) ??
+      (await tx.fiadoNote.findUnique({where:{companyId_saleUuid:{companyId:context.company.id,saleUuid}},select:{sale:true}}))?.sale;
     if (!sale) return {outcome:'deferred',code:'FIADO_SALE_PENDING',message:'Aguardando sincronizacao da venda de fiado.'};
     await tx.$queryRaw`SELECT "id" FROM "Sale" WHERE "companyId"=${context.company.id} AND "id"=${sale.id} FOR UPDATE`;
     const current = await tx.sale.findFirstOrThrow({where:{id:sale.id,companyId:context.company.id}});

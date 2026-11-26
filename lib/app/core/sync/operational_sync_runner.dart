@@ -304,9 +304,14 @@ class OperationalSyncRunner {
       final checkpoint = await _queueRepository.readCheckpoint();
       await _pullOperationalPages(checkpoint);
       final applier = _projectionApplier;
-      if (applier is SqliteOperationalSyncProjectionApplier &&
-          await applier.retryPendingFiado(_remoteDataSource) > 0)
-        _onCacheSnapshotChanged();
+      if (applier is SqliteOperationalSyncProjectionApplier) {
+        if (await applier.retryPendingFiado(_remoteDataSource) > 0) {
+          _onCacheSnapshotChanged();
+        }
+        if (await applier.hasPendingFiado()) {
+          throw StateError('Fiado com eventos preservados para conferência.');
+        }
+      }
       await _queueRepository.recordPullSucceeded(completedAt: DateTime.now());
     } catch (error, stackTrace) {
       pullFailed = true;
@@ -668,6 +673,14 @@ class OperationalSyncRunner {
         continue;
       }
 
+      if (change.projectionWarning == 'SYNC_EVENT_NOT_ACCEPTED' &&
+          change.projection == null &&
+          (change.entity == 'fiadoNoteRecovery' ||
+              change.entity == 'fiadoReceipt')) {
+        safeCheckpoint = changeVersion;
+        await _queueRepository.saveCheckpoint(safeCheckpoint);
+        continue;
+      }
       final applier = _projectionApplier;
       if (applier is SqliteOperationalSyncProjectionApplier &&
           applier.handlesFiado(change)) {
@@ -696,8 +709,9 @@ class OperationalSyncRunner {
 
       await _projectionApplier.apply(change);
       if (change.entity == 'fiadoReceipt' ||
-          change.projection?.containsKey('fiadoNote') == true)
+          change.projection?.containsKey('fiadoNote') == true) {
         _onCacheSnapshotChanged();
+      }
       safeCheckpoint = changeVersion;
       await _queueRepository.saveCheckpoint(safeCheckpoint);
     }

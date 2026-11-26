@@ -91,14 +91,14 @@ test('HTTP sincroniza recebimento de fiado e reenvio sem duplicacao', async () =
   assert.equal((await call(who,'GET','/app/cash/workspace')).session.expectedBalanceCents,500);
 });
 
-test('SQLite real sincroniza fiado na API e outro cliente consulta saldo', {skip:process.env.TATUZIN_RUN_CROSS_STACK !== 'true',timeout:180_000}, async () => {
+for (const legacy of [false,true]) test(`SQLite real sincroniza fiado (${legacy ? 'recuperação histórica' : 'abertura v1'})`, {skip:process.env.TATUZIN_RUN_CROSS_STACK !== 'true',timeout:180_000}, async () => {
   const flutter=process.env.FLUTTER_BIN;
   assert.ok(flutter,'FLUTTER_BIN deve apontar para o Flutter de teste');
   const who=await actor();
   const second=await anotherDevice(who);
   const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0});
   const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente integrado'}});
-  const fixture={base,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid};
+  const fixture={base,legacy,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid};
   const output=await new Promise<{code:number|null;log:string}>((resolveResult,reject)=>{
     const child=spawn(flutter,['test','--no-pub','test/fiado_cross_stack_test.dart'],{cwd:resolve(process.cwd(),'..'),env:{...process.env,TATUZIN_FIADO_TEST_FIXTURE:JSON.stringify(fixture)},stdio:['ignore','pipe','pipe']});
     let log='';child.stdout.on('data',chunk=>{log+=chunk.toString();});child.stderr.on('data',chunk=>{log+=chunk.toString();});

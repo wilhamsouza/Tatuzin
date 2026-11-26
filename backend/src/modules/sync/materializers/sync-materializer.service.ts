@@ -11,6 +11,7 @@ import { ReceiptMaterializer } from './receipt.materializer';
 import { SaleMaterializer } from './sale.materializer';
 import { StockMaterializer } from './stock.materializer';
 import { SaleCustomerAssignmentMaterializer } from './sale-customer-assignment.materializer';
+import { recoverFiadoOpening } from "./fiado-note-recovery";
 import { FiadoReceiptMaterializer } from './fiado-receipt.materializer';
 
 export class SyncMaterializerService {
@@ -56,6 +57,8 @@ export class SyncMaterializerService {
         return this.saleMaterializer.materializeSaleItem(input);
       case 'payment':
         return this.paymentMaterializer.materialize(input);
+      case 'fiadoNoteRecovery':
+        return recoverFiadoOpening(input);
       case 'fiadoReceipt':
         return new FiadoReceiptMaterializer().materialize(input);
       case 'receipt':

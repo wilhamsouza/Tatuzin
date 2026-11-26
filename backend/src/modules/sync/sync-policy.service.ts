@@ -11,6 +11,7 @@ export const ALLOWED_LOCAL_FIRST_SYNC_ENTITIES = [
   'saleItem',
   'payment',
   'fiadoReceipt',
+    'fiadoNoteRecovery',
   'receipt',
   'stockReservation',
   'stockDeduction',

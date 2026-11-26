@@ -1320,6 +1320,7 @@ export class SyncEventService {
       case "operationalOrderItem":
         return this.operationalOrderItemProjection(context.company.id, event);
       case "sale":
+      case "fiadoNoteRecovery":
         return this.saleProjection(context.company.id, event);
       case "saleCustomerAssignment":
       case "saleCustomerLock":
@@ -1352,6 +1353,7 @@ export class SyncEventService {
       "saleCustomerLock",
       "saleItem",
       "payment",
+      "fiadoNoteRecovery",
       "fiadoReceipt",
       "receipt",
       "stockReservation",
@@ -1362,12 +1364,12 @@ export class SyncEventService {
   private async fiadoReceiptProjection(companyId: string, event: PullSyncEvent) {
     const payment = await prisma.fiadoPayment.findFirst({
       where: { id: event.entityServerId!, companyId },
-      include: { sale: { include: { customer: true } } },
+      include: { sale: { include: { customer: true, fiadoNotes: true } } },
     });
     if (!payment || payment.sale.companyId !== companyId ||
         !payment.sale.customer || payment.sale.customer.companyId !== companyId) return null;
     return { companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
-      saleUuid: payment.sale.localUuid, saleServerId: payment.sale.id,
+      saleUuid: payment.sale.fiadoNotes[0]?.saleUuid ?? payment.sale.localUuid, saleServerId: payment.sale.id,
       customerUuid: payment.sale.customer.localUuid, customerServerId: payment.sale.customer.id,
       amountCents: payment.amountCents, paymentMethod: payment.paymentMethod,
       occurredAt: payment.createdAt.toISOString() };
@@ -1573,7 +1575,8 @@ export class SyncEventService {
       }} : {}),
       entityServerId: sale.id,
       id: sale.id,
-      localUuid: sale.localUuid,
+      localUuid: note?.saleUuid ?? sale.localUuid,
+      ...(note ? {materializedSaleUuid:sale.localUuid} : {}),
       status: sale.status,
       total: {
         totalAmountCents: sale.totalAmountCents,

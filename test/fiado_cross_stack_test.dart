@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:tatuzin/app/core/database/migrations.dart';
 import 'package:tatuzin/app/core/sync/app_snapshot_remote_datasource.dart';
 import 'package:tatuzin/modules/clientes/data/sqlite_client_repository.dart';
 import 'package:tatuzin/modules/clientes/data/models/remote_customer_record.dart';
@@ -183,6 +184,18 @@ void main() {
         limit: 50,
         retryOnly: false,
       )).singleWhere((e) => e.event.entity == 'sale').event;
+      final legacy = fixture['legacy'] == true;
+      final saleBody = saleEvent.toJson();
+      if (legacy) {
+        (saleBody['payload'] as Map).remove('fiadoNote');
+        final oldPayload = Map.of(saleEvent.payload)..remove('fiadoNote');
+        await db.update(
+          TableNames.operationalSyncEvents,
+          {'payload_json': jsonEncode(oldPayload)},
+          where: 'event_id=?',
+          whereArgs: [saleEvent.eventId],
+        );
+      }
       final saleResult = await call(
         'POST',
         '/api/sync/push',
@@ -190,7 +203,7 @@ void main() {
         fixture['client'] as String,
         {
           'protocolVersion': 2,
-          'events': [saleEvent.toJson()],
+          'events': [saleBody],
         },
       );
       expect(
@@ -223,7 +236,60 @@ void main() {
           fixture['secondClient'] as String,
         ),
       );
-      final opening = earlyPull.changes.singleWhere((e) => e.entity == 'sale');
+      var opening = earlyPull.changes.singleWhere((e) => e.entity == 'sale');
+      if (legacy) {
+        expect(await applierB.applyOrDeferFiado(opening), isFalse);
+        expect(await secondDb.query(TableNames.fiado), isEmpty);
+        await db.execute('DROP TABLE fiado_origin_review');
+        await db.transaction((txn) => AppMigrations.runUpgrade(txn, 40, 41));
+        final evidence = (await queue.listPending(
+          limit: 50,
+          retryOnly: false,
+        )).singleWhere((e) => e.event.entity == 'fiadoNoteRecovery').event;
+        final body = {
+          'protocolVersion': 2,
+          'events': [evidence.toJson()],
+        };
+        final unproven = await call(
+          'POST',
+          '/api/sync/push',
+          fixture['secondToken'] as String,
+          fixture['secondClient'] as String,
+          body,
+        );
+        expect(
+          unproven['conflicts'],
+          hasLength(1),
+          reason: unproven.toString(),
+        );
+        final verified = await call(
+          'POST',
+          '/api/sync/push',
+          fixture['token'] as String,
+          fixture['client'] as String,
+          body,
+        );
+        expect(verified['accepted'], hasLength(1), reason: verified.toString());
+        final again = await call(
+          'POST',
+          '/api/sync/push',
+          fixture['token'] as String,
+          fixture['client'] as String,
+          body,
+        );
+        expect(again['duplicates'], hasLength(1));
+        final recoveryPull = OperationalSyncPullResponse.fromJson(
+          await call(
+            'GET',
+            '/api/sync/pull?sinceVersion=${opening.serverVersion}',
+            fixture['secondToken'] as String,
+            fixture['secondClient'] as String,
+          ),
+        );
+        opening = recoveryPull.changes.singleWhere(
+          (e) => e.entity == 'fiadoNoteRecovery' && e.hasProjection,
+        );
+      }
       await applierB.apply(opening);
       final original = (await db.query(TableNames.fiado)).single;
       final reconstructed = (await secondDb.query(TableNames.fiado)).single;
@@ -277,6 +343,19 @@ void main() {
         (entry) => entry.event.entity == 'fiadoReceipt',
       );
       expect(item.status.name, 'pending');
+      await SqliteOperationalSyncProjectionApplier(
+        appDatabase: app,
+        companyRemoteId: fixture['companyId'] as String,
+      ).apply(opening);
+      expect((await repository.fetchDetail(debt)).account.openCents, 6000);
+      expect(
+        (await db.query(
+          TableNames.operationalSyncEvents,
+          where: 'event_id=?',
+          whereArgs: [item.event.eventId],
+        )).single['status'],
+        'pending',
+      );
       // Reconnect to the read-only second client before sending: the server
       // cannot have applied the receipt while it existed only in SQLite.
       expect(await centralDebt(), 10000);

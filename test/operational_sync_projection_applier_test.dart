@@ -1,5 +1,6 @@
 import 'package:tatuzin/app/core/database/app_database.dart';
 import 'package:tatuzin/app/core/database/table_names.dart';
+import 'package:tatuzin/app/core/database/migrations.dart';
 import 'package:tatuzin/app/core/sync/operational_sync_projection_applier.dart';
 import 'package:tatuzin/app/core/sync/operational_sync_remote_datasource.dart';
 import 'package:tatuzin/app/core/sync/sync_feature_keys.dart';
@@ -194,6 +195,12 @@ void main() {
         whereArgs: ['fiadoReceipt'],
       );
       expect(pending, hasLength(1));
+      // Emulate an upgrade from the previous schema with no opening or origin proof.
+      await db.execute('DROP TABLE fiado_origin_review');
+      await db.transaction((txn) => AppMigrations.runUpgrade(txn, 40, 41));
+      final audit = (await db.query('fiado_origin_review')).single;
+      expect(audit['decision'], 'administrative_review');
+      expect(audit['recovery_event'], isNull);
       final pendingUuid = pending.single['event_id'];
       final applier = SqliteOperationalSyncProjectionApplier(
         appDatabase: app,
