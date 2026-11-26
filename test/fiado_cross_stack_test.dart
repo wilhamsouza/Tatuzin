@@ -1,5 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'support/sale_inventory_test_support.dart';
+import 'package:tatuzin/app/core/session/company_context.dart';
+import 'package:tatuzin/modules/vendas/domain/entities/checkout_input.dart';
+import 'package:tatuzin/modules/vendas/data/sqlite_sale_repository.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -51,34 +55,10 @@ void main() {
         );
       });
       final secondDb = await secondApp.database;
-      final customerB = await secondDb.insert(TableNames.clientes, {
+      await secondDb.insert(TableNames.clientes, {
         'uuid': fixture['customerUuid'],
         'nome': 'Cliente de teste',
-        'saldo_devedor_centavos': 10000,
-        'criado_em': iso,
-        'atualizado_em': iso,
-      });
-      final saleB = await secondDb.insert(TableNames.vendas, {
-        'uuid': fixture['saleUuid'],
-        'cliente_id': customerB,
-        'tipo_venda': 'fiado',
-        'forma_pagamento': 'fiado',
-        'status': 'ativa',
-        'valor_total_centavos': 10000,
-        'desconto_centavos': 0,
-        'acrescimo_centavos': 0,
-        'valor_final_centavos': 10000,
-        'numero_cupom': 'E2E',
-        'data_venda': iso,
-      });
-      await secondDb.insert(TableNames.fiado, {
-        'uuid': 'test-debt-b',
-        'venda_id': saleB,
-        'cliente_id': customerB,
-        'valor_original_centavos': 10000,
-        'valor_aberto_centavos': 10000,
-        'vencimento': iso,
-        'status': 'pendente',
+        'saldo_devedor_centavos': 0,
         'criado_em': iso,
         'atualizado_em': iso,
       });
@@ -110,34 +90,53 @@ void main() {
       final customer = await db.insert(TableNames.clientes, {
         'uuid': fixture['customerUuid'],
         'nome': 'Cliente de teste',
-        'saldo_devedor_centavos': 10000,
+        'saldo_devedor_centavos': 0,
         'criado_em': iso,
         'atualizado_em': iso,
       });
-      final sale = await db.insert(TableNames.vendas, {
-        'uuid': fixture['saleUuid'],
-        'cliente_id': customer,
-        'tipo_venda': 'fiado',
-        'forma_pagamento': 'fiado',
-        'status': 'ativa',
-        'valor_total_centavos': 10000,
-        'desconto_centavos': 0,
-        'acrescimo_centavos': 0,
-        'valor_final_centavos': 10000,
-        'numero_cupom': 'E2E',
-        'data_venda': iso,
-      });
-      final debt = await db.insert(TableNames.fiado, {
-        'uuid': 'test-debt',
-        'venda_id': sale,
-        'cliente_id': customer,
-        'valor_original_centavos': 10000,
-        'valor_aberto_centavos': 10000,
-        'vencimento': iso,
-        'status': 'pendente',
+      final context = AppOperationalContext(
+        environment: const AppEnvironment.localDefault(),
+        session: AppSession.localDefault().copyWith(
+          company: CompanyContext(
+            localId: null,
+            remoteId: fixture['companyId'] as String,
+            displayName: 'Teste',
+            legalName: 'Teste',
+            documentNumber: null,
+          ),
+        ),
+      );
+      final product = await db.insert(TableNames.produtos, {
+        'uuid': 'p',
+        'nome': 'Produto',
+        'tipo_produto': 'unidade',
+        'unidade_medida': 'un',
+        'custo_centavos': 400,
+        'preco_venda_centavos': 10000,
+        'estoque_mil': 5000,
+        'ativo': 1,
         'criado_em': iso,
         'atualizado_em': iso,
       });
+      final checkout = await SqliteSaleRepository(app, context)
+          .completeCreditSale(
+            input: CheckoutInput(
+              items: [
+                buildSimpleCartItem(
+                  productId: product,
+                  productName: 'Produto',
+                  quantityMil: 1000,
+                  availableStockMil: 5000,
+                  unitPriceCents: 10000,
+                ),
+              ],
+              saleType: SaleType.fiado,
+              paymentMethod: PaymentMethod.fiado,
+              clientId: customer,
+              dueDate: DateTime(2027, 1, 8),
+            ),
+          );
+      final debt = checkout.fiadoId!;
       final repository = SqliteFiadoRepository(
         app,
         AppOperationalContext(
@@ -183,6 +182,51 @@ void main() {
             as int;
       }
 
+      final queue = SqliteOperationalSyncQueueRepository(app);
+      final saleEvent = (await queue.listPending(
+        limit: 50,
+        retryOnly: false,
+      )).singleWhere((e) => e.event.entity == 'sale').event;
+      final saleResult = await call(
+        'POST',
+        '/api/sync/push',
+        fixture['token'] as String,
+        fixture['client'] as String,
+        {
+          'protocolVersion': 2,
+          'events': [saleEvent.toJson()],
+        },
+      );
+      expect(
+        saleResult['accepted'],
+        hasLength(1),
+        reason: saleResult.toString(),
+      );
+      final applierB = SqliteOperationalSyncProjectionApplier(
+        appDatabase: secondApp,
+        companyRemoteId: fixture['companyId'] as String,
+      );
+      final earlyPull = OperationalSyncPullResponse.fromJson(
+        await call(
+          'GET',
+          '/api/sync/pull?sinceVersion=0&features=pdv',
+          fixture['secondToken'] as String,
+          fixture['secondClient'] as String,
+        ),
+      );
+      final opening = earlyPull.changes.singleWhere((e) => e.entity == 'sale');
+      await applierB.apply(opening);
+      final original = (await db.query(TableNames.fiado)).single;
+      final reconstructed = (await secondDb.query(TableNames.fiado)).single;
+      for (final key in [
+        'uuid',
+        'vencimento',
+        'criado_em',
+        'valor_original_centavos',
+        'valor_aberto_centavos',
+      ]) {
+        expect(reconstructed[key], original[key], reason: key);
+      }
       expect(await centralDebt(), 10000);
       final dashboardBefore = await call(
         'GET',
@@ -219,7 +263,6 @@ void main() {
         ),
       );
       expect((await repository.fetchDetail(debt)).account.openCents, 6000);
-      final queue = SqliteOperationalSyncQueueRepository(app);
       final pending = await queue.listPending(limit: 50, retryOnly: false);
       final item = pending.singleWhere(
         (entry) => entry.event.entity == 'fiadoReceipt',
@@ -297,10 +340,6 @@ void main() {
       final remoteReceipt = response.changes.singleWhere(
         (entry) => entry.entity == 'fiadoReceipt',
       );
-      final applierB = SqliteOperationalSyncProjectionApplier(
-        appDatabase: secondApp,
-        companyRemoteId: fixture['companyId'] as String,
-      );
       await applierB.apply(remoteReceipt);
       await applierB.apply(remoteReceipt);
       expect(
@@ -315,7 +354,14 @@ void main() {
         )).single['saldo_devedor_centavos'],
         6000,
       );
-      expect(await secondDb.query(TableNames.fiadoLancamentos), hasLength(1));
+      await applierB.apply(opening);
+      expect(await secondDb.query(TableNames.fiadoLancamentos), hasLength(2));
+      expect(
+        (await secondDb.query(
+          TableNames.fiado,
+        )).single['valor_aberto_centavos'],
+        6000,
+      );
       final dashboardAfter = await call(
         'GET',
         '/api/owner/dashboard/business',

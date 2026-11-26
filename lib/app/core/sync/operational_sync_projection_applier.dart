@@ -564,7 +564,7 @@ class SqliteOperationalSyncProjectionApplier
       saleClientId = await _assignmentCustomerId(
         db,
         projection['customerId'],
-        null,
+        _map(projection['fiadoNote'])['customerUuid'],
       );
     }
     final finalAmountCents =
@@ -663,6 +663,103 @@ class SqliteOperationalSyncProjectionApplier
       remoteId: remoteId,
       createdAtIso: createdAt,
       updatedAtIso: createdAt,
+    );
+    if (projection.containsKey('fiadoNote')) {
+      final note = _map(projection['fiadoNote']);
+      if (_companyRemoteId == null ||
+          note['companyId'] != _companyRemoteId ||
+          projection['companyId'] != _companyRemoteId ||
+          note['version'] != 1 ||
+          note['saleUuid'] != localUuid ||
+          saleType != 'fiado' ||
+          projection['status'] != 'active' ||
+          localId <= 0 ||
+          saleClientId == null ||
+          note['originalCents'] is! int ||
+          note['originalCents'] != finalAmountCents ||
+          finalAmountCents < 0) {
+        throw StateError('A abertura do fiado diverge da venda.');
+      }
+      await _applyFiadoOpening(db, note, localId, saleClientId);
+    }
+  }
+
+  Future<void> _applyFiadoOpening(
+    DatabaseExecutor db,
+    Map<String, dynamic> note,
+    int saleId,
+    int customerId,
+  ) async {
+    String field(String name) {
+      final value = note[name];
+      if (value is! String || value.trim().isEmpty)
+        throw StateError('Nota sem $name.');
+      return value;
+    }
+
+    final uuid = field('localUuid');
+    final opening = field('openingUuid');
+    final due = field('dueAt');
+    final opened = field('openedAt');
+    final original = note['originalCents'] as int;
+    final customer = await db.query(
+      TableNames.clientes,
+      where: 'id = ? AND uuid = ?',
+      whereArgs: [customerId, field('customerUuid')],
+    );
+    if (customer.isEmpty ||
+        DateTime.tryParse(due) == null ||
+        DateTime.tryParse(opened) == null) {
+      throw StateError('Cliente ou datas da abertura não conferem.');
+    }
+    final prior = await db.query(
+      TableNames.fiado,
+      where: 'uuid = ? OR venda_id = ?',
+      whereArgs: [uuid, saleId],
+    );
+    if (prior.isNotEmpty) {
+      final row = prior.single;
+      final entries = await db.query(
+        TableNames.fiadoLancamentos,
+        where: "fiado_id = ? AND tipo_lancamento = 'abertura'",
+        whereArgs: [row['id']],
+      );
+      if (row['uuid'] != uuid ||
+          row['venda_id'] != saleId ||
+          row['cliente_id'] != customerId ||
+          row['valor_original_centavos'] != original ||
+          row['vencimento'] != due ||
+          row['criado_em'] != opened ||
+          entries.length != 1 ||
+          entries.single['uuid'] != opening ||
+          entries.single['valor_centavos'] != original ||
+          entries.single['cliente_id'] != customerId) {
+        throw StateError('A abertura remota diverge do histórico local.');
+      }
+      return;
+    }
+    final id = await db.insert(TableNames.fiado, {
+      'uuid': uuid,
+      'venda_id': saleId,
+      'cliente_id': customerId,
+      'valor_original_centavos': original,
+      'valor_aberto_centavos': original,
+      'status': 'pendente',
+      'vencimento': due,
+      'criado_em': opened,
+      'atualizado_em': opened,
+    });
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': opening,
+      'fiado_id': id,
+      'cliente_id': customerId,
+      'tipo_lancamento': 'abertura',
+      'valor_centavos': original,
+      'data_lancamento': opened,
+    });
+    await db.rawUpdate(
+      'UPDATE ${TableNames.clientes} SET saldo_devedor_centavos = saldo_devedor_centavos + ? WHERE id = ?',
+      [original, customerId],
     );
   }
 

@@ -541,6 +541,7 @@ class SqliteSaleRepository implements SaleRepository {
     );
 
     int? fiadoId;
+    Map<String, dynamic>? fiadoNote;
     int? paymentMovementId;
     String? paymentMovementUuid;
     int? paymentMovementSessionId;
@@ -593,6 +594,17 @@ class SqliteSaleRepository implements SaleRepository {
       }
     } else {
       final fiadoUuid = IdGenerator.next();
+      final openingUuid = IdGenerator.next();
+      fiadoNote = {
+        'version': 1,
+        'companyId': _operationalContext.currentRemoteCompanyId,
+        'saleUuid': saleUuid,
+        'localUuid': fiadoUuid,
+        'openingUuid': openingUuid,
+        'originalCents': finalCents,
+        'dueAt': input.dueDate!.toIso8601String(),
+        'openedAt': nowIso,
+      };
       fiadoId = await txn.insert(TableNames.fiado, {
         'uuid': fiadoUuid,
         'venda_id': saleId,
@@ -607,7 +619,7 @@ class SqliteSaleRepository implements SaleRepository {
       });
 
       await txn.insert(TableNames.fiadoLancamentos, {
-        'uuid': IdGenerator.next(),
+        'uuid': openingUuid,
         'fiado_id': fiadoId,
         'cliente_id': input.clientId,
         'tipo_lancamento': 'abertura',
@@ -656,6 +668,7 @@ class SqliteSaleRepository implements SaleRepository {
       saleType: saleType,
       finalCents: finalCents,
       occurredAt: now,
+      fiadoNote: fiadoNote,
       stockChanges: stockChanges,
       paymentMovementId: paymentMovementId,
       paymentMovementUuid: paymentMovementUuid,
@@ -694,6 +707,7 @@ class SqliteSaleRepository implements SaleRepository {
     required SaleType saleType,
     required int finalCents,
     required DateTime occurredAt,
+    required Map<String, dynamic>? fiadoNote,
     required Iterable<InventoryBalanceMutation> stockChanges,
     required int? paymentMovementId,
     required String? paymentMovementUuid,
@@ -750,6 +764,8 @@ class SqliteSaleRepository implements SaleRepository {
           if (paymentMovementSessionId != null)
             'cashSessionLocalNumericId': paymentMovementSessionId,
           'receiptNumber': receiptNumber,
+          if (fiadoNote != null)
+            'fiadoNote': {...fiadoNote, 'customerUuid': customer?['uuid']},
           'saleType': saleType.dbValue,
           'paymentMethod': input.paymentMethod.dbValue,
           'clientId': input.clientId,

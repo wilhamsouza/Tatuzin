@@ -98,14 +98,14 @@ test('SQLite real sincroniza fiado na API e outro cliente consulta saldo', {skip
   const second=await anotherDevice(who);
   const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0});
   const customer=await prisma.customer.create({data:{companyId:who.companyId,localUuid:randomUUID(),name:'Cliente integrado'}});
-  const sale=await prisma.sale.create({data:{companyId:who.companyId,customerId:customer.id,localUuid:randomUUID(),paymentType:'fiado',paymentMethod:'fiado',status:'active',totalAmountCents:10000,totalCostCents:0,soldAt:new Date()}});
-  const fixture={base,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid,saleUuid:sale.localUuid};
+  const fixture={base,companyId:who.companyId,sessionUuid:opened.session.uuid,userId:who.userId,client:who.client,token:who.token,secondClient:second.client,secondToken:second.token,customerUuid:customer.localUuid};
   const output=await new Promise<{code:number|null;log:string}>((resolveResult,reject)=>{
     const child=spawn(flutter,['test','--no-pub','test/fiado_cross_stack_test.dart'],{cwd:resolve(process.cwd(),'..'),env:{...process.env,TATUZIN_FIADO_TEST_FIXTURE:JSON.stringify(fixture)},stdio:['ignore','pipe','pipe']});
     let log='';child.stdout.on('data',chunk=>{log+=chunk.toString();});child.stderr.on('data',chunk=>{log+=chunk.toString();});
     child.on('error',reject);child.on('close',code=>resolveResult({code,log}));
   });
   assert.equal(output.code,0,output.log.slice(-12000));
+  const sale=await prisma.sale.findFirstOrThrow({where:{companyId:who.companyId}});
   const payments=await prisma.fiadoPayment.findMany({where:{companyId:who.companyId,saleId:sale.id}});
   assert.equal(payments.length,1);assert.equal(payments[0].amountCents,4000);
   const finance=await prisma.financialEvent.findMany({where:{companyId:who.companyId,saleId:sale.id,eventType:'fiado_payment'}});

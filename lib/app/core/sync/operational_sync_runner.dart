@@ -711,7 +711,9 @@ class OperationalSyncRunner {
       }
 
       await _projectionApplier.apply(change);
-      if (change.entity == 'fiadoReceipt') _onCacheSnapshotChanged();
+      if (change.entity == 'fiadoReceipt' ||
+          change.projection?.containsKey('fiadoNote') == true)
+        _onCacheSnapshotChanged();
       safeCheckpoint = changeVersion;
       await _queueRepository.saveCheckpoint(safeCheckpoint);
     }

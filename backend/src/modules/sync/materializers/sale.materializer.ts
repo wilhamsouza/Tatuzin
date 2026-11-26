@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   domainIdentityFor,
   firstDate,
@@ -15,6 +16,15 @@ import type {
   SyncMaterializerResult,
 } from "./materializer.types";
 import { requireSyncPermission } from "./sync-authorization";
+
+const identity = z.string().trim().min(1).max(160);
+const localDate = z.string().datetime({ local: true, offset: true });
+export const fiadoNoteV1 = z.object({
+  version: z.literal(1), companyId: identity, saleUuid: identity,
+  customerUuid: identity, localUuid: identity, openingUuid: identity,
+  originalCents: z.number().int().min(0).max(2147483647),
+  dueAt: localDate, openedAt: localDate,
+});
 
 export class SaleMaterializer {
   constructor(
@@ -61,7 +71,16 @@ export class SaleMaterializer {
       return salePermission;
     }
 
-    const localUuid = domainIdentityFor(
+    const parsed = input.payload.fiadoNote === undefined ? undefined : fiadoNoteV1.safeParse(input.payload.fiadoNote);
+    const note = parsed?.data;
+    if (parsed && (!note || note.companyId !== input.context.company.id ||
+        note.saleUuid !== input.event.entityLocalId || note.saleUuid !== input.payload.uuid ||
+        note.customerUuid !== input.payload.customerUuid || this.paymentType(input) !== "fiado" ||
+        note.originalCents !== nonNegativeInt(input.payload, ["totalAmountCents", "finalCents", "totalCents", "amountCents"]) ||
+        this.saleStatus(input) !== "active")) {
+      return {outcome: "rejected", code: "FIADO_NOTE_INVALID", message: "A abertura não corresponde à venda."};
+    }
+    const localUuid = note?.saleUuid ?? domainIdentityFor(
       input.event,
       input.payload,
       [
@@ -92,6 +111,14 @@ export class SaleMaterializer {
       },
     });
     if (existing != null) {
+      if (note) {
+        const prior = await input.tx.fiadoNote.findUnique({where: {companyId_saleId: {companyId: note.companyId, saleId: existing.id}}});
+        if (!prior || prior.localUuid !== note.localUuid || prior.customerUuid !== note.customerUuid ||
+            prior.originalCents !== note.originalCents || prior.openingUuid !== note.openingUuid ||
+            prior.openedAt !== note.openedAt || prior.dueAt !== note.dueAt) {
+          return {outcome: "conflict", code: "FIADO_NOTE_CONFLICT", message: "A abertura diverge da venda registrada."};
+        }
+      }
       const existingConversion = await this.convertExistingSaleOrder(
         input,
         existing.id,
@@ -154,6 +181,14 @@ export class SaleMaterializer {
       return { outcome: 'deferred', code: 'CUSTOMER_DEPENDENCY_PENDING',
         message: 'Aguardando sincronização do cliente da venda.' };
     }
+    if (note) {
+      const customer = await input.tx.customer.findUnique({where: {companyId_localUuid: {
+        companyId: note.companyId, localUuid: note.customerUuid
+      }}});
+      if (!customer || customer.id !== customerId) {
+        return {outcome: "conflict", code: "FIADO_CUSTOMER_MISMATCH", message: "Cliente da nota diverge da venda."};
+      }
+    }
     const cashSession = await this.findCashSession(input);
     const created = await input.tx.sale.create({
       data: {
@@ -176,6 +211,11 @@ export class SaleMaterializer {
       },
     });
 
+    if (note) {
+      const {version, ...opening} = note;
+      await input.tx.fiadoNote.create({data: {...opening, saleId: created.id,
+        sourceEventId: input.event.eventId, sourceDeviceId: input.sourceDeviceId ?? input.context.device.id}});
+    }
     if (operationalOrder != null) {
       await input.tx.operationalOrder.update({
         where: { id: operationalOrder.id },

@@ -1119,6 +1119,7 @@ model Customer {
   crmTasks          CustomerTask[]
   crmTagAssignments CustomerTagAssignment[]
   crmTimelineEvents CustomerTimelineEvent[]
+  fiadoNotes        FiadoNote[]
   creditAccount     CustomerCreditAccount?
 
   @@unique([companyId, localUuid])
@@ -1475,11 +1476,35 @@ model Sale {
   stockReservations         StockReservation[]
   stockDeductions           StockDeduction[]
 
+  fiadoNotes                 FiadoNote[]
+
+  @@unique([companyId, id])
   @@unique([companyId, localUuid])
   @@index([companyId, cashSessionId])
   @@index([companyId, soldAt])
   @@index([companyId, updatedAt])
   @@index([companyId, status])
+}
+
+model FiadoNote {
+  companyId     String
+  localUuid     String
+  saleId        String
+  saleUuid      String
+  customerUuid  String
+  openingUuid   String
+  originalCents Int
+  dueAt         String
+  openedAt      String
+  sourceDeviceId String
+  sourceEventId  String
+  sale          Sale     @relation(fields: [companyId, saleId], references: [companyId, id], onDelete: Cascade)
+  customer      Customer @relation(fields: [companyId, customerUuid], references: [companyId, localUuid], onDelete: Cascade)
+
+  @@id([companyId, localUuid])
+  @@unique([companyId, saleId])
+  @@unique([companyId, openingUuid])
+  @@unique([companyId, saleUuid])
 }
 
 model SaleCustomerAssignment {

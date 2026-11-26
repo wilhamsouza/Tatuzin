@@ -1545,6 +1545,9 @@ export class SyncEventService {
         id: true,
         localUuid: true,
         status: true,
+        paymentType: true,
+        paymentMethod: true,
+        fiadoNotes: true,
         totalAmountCents: true,
         totalCostCents: true,
         receiptNumber: true,
@@ -1560,7 +1563,14 @@ export class SyncEventService {
       return null;
     }
 
+    const note = sale.fiadoNotes[0];
     return {
+      companyId, saleType: sale.paymentType, paymentMethod: sale.paymentMethod,
+      ...(note && sale.status === "active" ? {fiadoNote: {
+        version: 1, companyId, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+        localUuid: note.localUuid, openingUuid: note.openingUuid, dueAt: note.dueAt,
+        openedAt: note.openedAt, originalCents: note.originalCents,
+      }} : {}),
       entityServerId: sale.id,
       id: sale.id,
       localUuid: sale.localUuid,
