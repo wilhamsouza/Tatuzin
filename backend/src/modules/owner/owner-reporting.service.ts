@@ -1,3 +1,4 @@
+import { pendingCashFiado } from '../fiado/fiado-conflict.service';
 import { cashReceiptSummary } from "../cash/cash-receipt-summary";
 import { CashDivergenceReviewService, canReviewCash } from "../cash/cash-divergence-review.service";
 import type { Prisma } from '@prisma/client';
@@ -751,7 +752,16 @@ export class OwnerReportingService {
 
     const metadata = session.payload != null && typeof session.payload === 'object' && !Array.isArray(session.payload) ? session.payload : {};
     const divergenceReview = await new CashDivergenceReviewService().get(context, cashSessionId);
+    const financialConflicts = await pendingCashFiado(prisma, session);
+    const knownOrigin = session.user?.id != null && session.device?.id != null;
     return {
+      financialConflicts,
+      exceptionalClosure: metadata.exceptionalClosure ?? null,
+      legacyRecovery: session.workspaceVersion === 3 ? null : {
+        status: session.status === 'closed' ? 'HISTORICAL_CLOSURE_PRESERVED' : 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        knownOrigin, sourceUserId: session.user?.id ?? null, sourceDeviceId: session.device?.id ?? null,
+        originalCloseRecorded: session.closedAt !== null && session.closingBalanceCents !== null,
+      },
       cashWorkspaceVersion: session.workspaceVersion,
       device: serializeCashSessionDevice(session.device),
       hasLateMovements: cashSessionLateMovements(session),

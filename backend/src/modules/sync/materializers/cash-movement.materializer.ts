@@ -122,6 +122,16 @@ export class CashMovementMaterializer {
       };
     }
 
+    const expense = await this.findVerifiedExpense(input, amountCents);
+    if (expense) {
+      await input.tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.context.company.id + ':' + expense.type + ':' + expense.id}, 0))::text`;
+      const posted = await input.tx.cashEvent.findFirst({where: {companyId: input.context.company.id,
+        referenceType: expense.type, referenceId: expense.id}});
+      if (posted) {
+        return {outcome: 'conflict', code: 'CASH_EXPENSE_ALREADY_POSTED',
+          message: 'Pagamento já está vinculado a outro caixa.'};
+      }
+    }
     const created = await input.tx.cashEvent.create({
       data: {
         companyId: input.context.company.id,
@@ -131,8 +141,8 @@ export class CashMovementMaterializer {
           firstString(input.payload, ['eventType', 'type']) ?? 'cashMovement',
         amountCents,
         paymentMethod: firstString(input.payload, ['paymentMethod']),
-        referenceType: cashSession == null ? null : 'cashSession',
-        referenceId: cashSession?.id,
+        referenceType: expense?.type ?? (cashSession == null ? null : 'cashSession'),
+        referenceId: expense?.id ?? cashSession?.id,
         notes: firstString(input.payload, ['description', 'notes']),
         createdAt: firstDate(input.payload, ['createdAt', 'occurredAt'], new Date()),
       },
@@ -147,6 +157,30 @@ export class CashMovementMaterializer {
       entityServerId: created.id,
       materializedAt: created.updatedAt,
     };
+  }
+
+  private async findVerifiedExpense(input: SyncMaterializerInput, amountCents: number) {
+    const data = asRecord(input.payload.expenseOrigin);
+    if (data.version !== 1 || amountCents >= 0 || firstString(input.payload, ['eventType', 'type']) !== 'sangria') return null;
+    const companyId = input.context.company.id;
+    const method = firstString(input.payload, ['paymentMethod']);
+    const canonical = (value: string | null) => value === 'cash' ? 'dinheiro' : value === 'card' ? 'cartao' : value;
+    if (data.kind === 'purchase' && typeof data.purchaseUuid === 'string' && typeof data.paymentUuid === 'string') {
+      const payment = await input.tx.purchasePayment.findFirst({where: {
+        purchase: {companyId, localUuid: data.purchaseUuid},
+        localUuid: data.paymentUuid, amountCents: -amountCents,
+      }});
+      return payment && canonical(payment.paymentMethod) === canonical(method)
+        ? {type: 'purchasePayment', id: payment.id} : null;
+    }
+    if (data.kind === 'cost' && typeof data.costUuid === 'string') {
+      const cost = await input.tx.cost.findUnique({
+        where: {companyId_localUuid: {companyId, localUuid: data.costUuid}},
+      });
+      return cost?.status === 'paid' && cost.amountCents === -amountCents && canonical(cost.paymentMethod) === canonical(method)
+        ? {type: 'custo', id: cost.id} : null;
+    }
+    return null;
   }
 
   private async verifiedSalePayment(

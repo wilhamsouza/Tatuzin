@@ -128,7 +128,7 @@ costsRouter.post(
   validateBody(costPaySchema),
   asyncHandler(async (request, response) => {
     const cost = await costsService.pay(
-      request.auth!.companyId,
+      request.appContext!,
       routeParam(request.params.id),
       request.body,
     );

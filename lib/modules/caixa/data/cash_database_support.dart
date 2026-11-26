@@ -184,6 +184,7 @@ abstract final class CashDatabaseSupport {
     String? description,
     PaymentMethod? paymentMethod,
     bool enqueueFiadoMovement = true,
+    Map<String, Object?>? expenseOrigin,
   }) async {
     await ensureMovementAllowed(db, sessionId);
     final sessionRows = await db.query(
@@ -240,6 +241,7 @@ abstract final class CashDatabaseSupport {
             'type': type.dbValue,
             'referenceType': referenceType,
             'referenceId': referenceId,
+            if (expenseOrigin != null) 'expenseOrigin': expenseOrigin,
             'amountCents': amountCents,
             'description': PaymentMethodNoteCodec.withPaymentMethod(
               description ?? type.label,

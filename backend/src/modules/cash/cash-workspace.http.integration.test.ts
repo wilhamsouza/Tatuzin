@@ -293,6 +293,14 @@ test('cancelamento conciliado serializa com recebimento e preserva o resultado e
   const materialized = await prisma.fiadoPayment.count({where: {companyId: f.companyId}});
   const cancellations = await prisma.financialEvent.count({where: {companyId: f.companyId, eventType: 'fiado_sale_cancellation'}});
   assert.equal(materialized + cancellations, 1);
+
+  const unpaid = await financialFixture();
+  const unpaidPath = `/app/cash/fiado-sales/${unpaid.saleUuid}/cancel`;
+  const first = await call(unpaid.owner, 'POST', unpaidPath, input);
+  assert.deepEqual(await call(unpaid.owner, 'POST', unpaidPath, input), first);
+  assert.equal((await unpaid.push(unpaid.receipt(7000))).conflicts[0].code, 'FIADO_SALE_INVALID');
+  const applied = await call(unpaid.operator, 'GET', '/sync/pull?sinceVersion=0&features=pdv');
+  assert.ok(applied.changes.find((event: any) => event.entity === 'fiadoSaleCancellation')?.projection.fiadoCancellation);
 });
 
 for (const used of [0, 4000, 7000]) {
@@ -331,6 +339,85 @@ for (const used of [0, 4000, 7000]) {
     assert.equal(await prisma.fiadoPayment.count({where: {companyId: f.companyId}}), 1);
   });
 }
+
+test('pagamento de custo confirma despesa e movimento juntos, com reenvio após fechamento', async () => {
+  const owner = await withSession(await actor());
+  const companyId = owner.companyId;
+  const create = async (amountCents: number) => await prisma.cost.create({data: {companyId,
+    localUuid: randomUUID(), description: 'Custo de teste', type: 'variable', amountCents, referenceDate: new Date()}});
+  const absent = await create(1);
+  const input = {paidAt: new Date().toISOString(), paymentMethod: 'cash', registerInCash: true};
+  const failed = await call(owner, 'POST', `/costs/${absent.id}/pay`, input, 409);
+  assert.equal(failed.error.code, 'COST_CASH_SESSION_REQUIRED');
+  assert.equal((await prisma.cost.findUniqueOrThrow({where: {id: absent.id}})).status, 'pending');
+  const workspace = await call(owner, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 1000});
+  const expenses = [await create(125), await create(250)];
+  const post = (index: number, paidAt: string) => call(owner, 'POST', `/costs/${expenses[index].id}/pay`, {
+    ...input, paidAt, paymentMethod: index === 0 ? 'cash' : 'pix',
+  });
+  const paidAt = new Date().toISOString();
+  await Promise.all([post(0, paidAt), post(0, paidAt), post(1, paidAt)]);
+  const cash = (await call(owner, 'GET', '/app/cash/workspace')).session;
+  assert.equal(cash.expectedBalanceCents, 875);
+  assert.equal(cash.confirmedMovementUuids.length, 2);
+  assert.equal(await prisma.cashEvent.count({where: {companyId, referenceType: 'custo'}}), 2);
+  const requestId = randomUUID();
+  const path = `/app/cash/sessions/${workspace.session.uuid}/closure-requests`;
+  const requested = await call(owner, 'POST', path, {requestId, expectedRevision: cash.revision,
+    countedBalanceCents: 875, localExpectedBalanceCents: 875});
+  const closed = await call(owner, 'POST', `${path}/${requestId}/ack`, {generation: requested.session.closureRequest.generation,
+    revision: cash.revision, drained: true});
+  assert.equal(closed.session.status, 'CLOSED');
+  await post(0, paidAt);
+  assert.deepEqual((await call(owner, 'GET', '/app/cash/workspace')).session.closingDetails, closed.session.closingDetails);
+});
+
+test('histórico legado conserva as próprias contagens e sinaliza origem incompleta', async () => {
+  const owner = await withSession(await actor());
+  const external = await withSession(await actor());
+  const companyId = owner.companyId;
+  const historical = await prisma.cashSession.create({data: {companyId, localUuid: randomUUID(),
+    status: 'closed', workspaceVersion: 1, openedAt: new Date(), closedAt: new Date(), openingBalanceCents: 500,
+    expectedBalanceCents: 2990, closingBalanceCents: 2970}});
+  const incomplete = await prisma.cashSession.create({data: {companyId, localUuid: randomUUID(),
+    status: 'open', workspaceVersion: 2, openingBalanceCents: 9000}});
+  const route = (id: string) => `/owner/reports/cash-sessions/${id}`;
+  const history = await call(owner, 'GET', route(historical.id));
+  assert.equal(history.legacyRecovery.status, 'HISTORICAL_CLOSURE_PRESERVED');
+  assert.equal(history.legacyRecovery.originalCloseRecorded, true);
+  const pending = await call(owner, 'GET', route(incomplete.id));
+  assert.equal(pending.legacyRecovery.status, 'ADMINISTRATIVE_REVIEW_REQUIRED');
+  assert.equal(pending.legacyRecovery.knownOrigin, false);
+  await call(external, 'GET', route(incomplete.id), undefined, 404);
+  const active = await call(owner, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 150});
+  assert.equal(active.session.expectedBalanceCents, 150);
+  assert.equal((await prisma.cashSession.findUniqueOrThrow({where: {id: historical.id}})).closingBalanceCents, 2970);
+});
+
+test('pagamento de compra vincula a saída comprovada em sua empresa uma vez', async () => {
+  const f = await financialFixture();
+  const supplier = await prisma.supplier.create({data: {companyId: f.companyId, name: 'Fornecedor', localUuid: randomUUID()}});
+  const purchase = await prisma.purchase.create({data: {companyId: f.companyId, supplierId: supplier.id,
+    localUuid: randomUUID(), status: 'paid', purchasedAt: new Date(),
+    subtotalCents: 1000, finalAmountCents: 1000, pendingAmountCents: 0}});
+  const payment = await prisma.purchasePayment.create({data: {purchaseId: purchase.id, localUuid: randomUUID(),
+    amountCents: 1000, paymentMethod: 'pix', paidAt: new Date()}});
+  const createMovement = () => {
+    const uuid = randomUUID();
+    return {eventId: uuid, feature: 'pdv', entity: 'cashMovement', operation: 'create',
+      entityLocalId: uuid, occurredAt: f.now, payload: {uuid, cashSessionUuid: f.workspace.session.uuid,
+      type: 'sangria', amountCents: -1000, paymentMethod: 'pix',
+      expenseOrigin: {version: 1, kind: 'purchase', purchaseUuid: purchase.localUuid, paymentUuid: payment.localUuid}}};
+  };
+  const event = createMovement();
+  assert.equal((await f.push(event)).accepted.length, 1);
+  assert.equal((await f.push(event)).duplicates.length, 1);
+  assert.equal((await f.push(createMovement())).conflicts[0].code, 'CASH_EXPENSE_ALREADY_POSTED');
+  const saved = await prisma.cashEvent.findFirstOrThrow({where: {companyId: f.companyId, referenceType: 'purchasePayment'}});
+  assert.equal(saved.referenceId, payment.id);
+  assert.equal(saved.amountCents, -1000);
+  assert.equal((await call(f.operator, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 0);
+});
 
 test('recuperação exige a sessão original e isola os dados por empresa', async () => {
   const legacyActor = await actor();

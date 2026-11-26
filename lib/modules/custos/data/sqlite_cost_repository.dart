@@ -429,6 +429,11 @@ class SqliteCostRepository implements CostRepository {
           timestamp: paidAt,
           referenceType: 'custo',
           referenceId: input.costId,
+          expenseOrigin: {
+            'version': 1,
+            'kind': 'cost',
+            'costUuid': existing['uuid'],
+          },
           description: 'Pagamento de custo: ${existing['descricao']}',
           paymentMethod: input.paymentMethod,
         );

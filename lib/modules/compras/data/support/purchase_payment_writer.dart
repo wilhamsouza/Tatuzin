@@ -39,6 +39,13 @@ class PurchasePaymentWriter {
           ? amountCents
           : 0,
     );
+    final paymentIdentity = paymentUuid ?? IdGenerator.next();
+    final purchase = (await db.query(
+      TableNames.compras,
+      columns: ['uuid'],
+      where: 'id = ?',
+      whereArgs: [purchaseId],
+    )).single;
     final movement = await CashDatabaseSupport.insertMovement(
       db,
       sessionId: sessionId,
@@ -47,12 +54,18 @@ class PurchasePaymentWriter {
       timestamp: registeredAt,
       referenceType: 'compra',
       referenceId: purchaseId,
+      expenseOrigin: {
+        'version': 1,
+        'kind': 'purchase',
+        'purchaseUuid': purchase['uuid'],
+        'paymentUuid': paymentIdentity,
+      },
       description: 'Pagamento de compra para $supplierName',
       paymentMethod: paymentMethod,
     );
 
     await db.insert(TableNames.compraPagamentos, {
-      'uuid': paymentUuid ?? IdGenerator.next(),
+      'uuid': paymentIdentity,
       'compra_id': purchaseId,
       'valor_centavos': amountCents,
       'forma_pagamento': paymentMethod.dbValue,

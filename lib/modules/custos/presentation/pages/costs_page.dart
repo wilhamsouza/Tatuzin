@@ -1346,7 +1346,19 @@ class _MarkCostPaidSheetState extends ConsumerState<_MarkCostPaidSheet> {
           onTap: () async {
             final picked = await _pickDate(context, initialDate: _paidAt);
             if (picked != null) {
-              setState(() => _paidAt = picked);
+              final now = DateTime.now();
+              setState(
+                () => _paidAt = DateTime(
+                  picked.year,
+                  picked.month,
+                  picked.day,
+                  now.hour,
+                  now.minute,
+                  now.second,
+                  now.millisecond,
+                  now.microsecond,
+                ),
+              );
             }
           },
         ),
