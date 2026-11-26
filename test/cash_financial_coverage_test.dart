@@ -16,6 +16,7 @@ import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
 import 'package:tatuzin/modules/fiado/data/sqlite_fiado_repository.dart';
+import 'package:tatuzin/modules/clientes/data/sqlite_customer_credit_repository.dart';
 import 'package:tatuzin/modules/fiado/domain/entities/fiado_payment_input.dart';
 import 'package:tatuzin/modules/vendas/data/support/sale_cash_effects_support.dart';
 import 'package:tatuzin/modules/vendas/domain/entities/sale_enums.dart';
@@ -55,6 +56,51 @@ void main() {
     where: 'id = ?',
     whereArgs: [sessionId],
   )).single;
+
+  test(
+    'estornos concorrentes de haver preservam o original e compensam uma vez',
+    () async {
+      final customer = await db.insert(TableNames.clientes, {
+        'uuid': 'cliente-haver',
+        'nome': 'Cliente',
+        'criado_em': now.toIso8601String(),
+        'atualizado_em': now.toIso8601String(),
+      });
+      final credit = SqliteCustomerCreditRepository(app);
+      final original = await credit.addManualCredit(
+        customerId: customer,
+        amountCents: 3000,
+      );
+      Future<bool> reverse() async {
+        try {
+          await credit.reverseCreditTransaction(
+            transactionId: original.id,
+            description: 'Conferido',
+          );
+          return true;
+        } on ValidationException catch (error) {
+          expect(error.message, contains('ja foi estornado'));
+          return false;
+        }
+      }
+
+      final results = await Future.wait([reverse(), reverse()]);
+      expect(results.where((applied) => applied), hasLength(1));
+      expect(await reverse(), false);
+      final history = await credit.getCustomerCreditTransactions(customer);
+      expect(history, hasLength(2));
+      expect(
+        history.singleWhere((entry) => entry.id == original.id).isReversed,
+        true,
+      );
+      final reversal = history.singleWhere(
+        (entry) => entry.reversedTransactionId == original.id,
+      );
+      expect(reversal.amountCents, -3000);
+      expect(reversal.description, 'Conferido');
+      expect(await credit.getCustomerCreditBalance(customer), 0);
+    },
+  );
 
   test(
     'ledger com dinheiro, Pix e cartão conserva centavos e estornos por meio',

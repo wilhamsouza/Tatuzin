@@ -44,8 +44,31 @@ A ordem de compatibilidade é aplicar a migração e disponibilizar o backend qu
 
 No upgrade do SQLite, a versão 41 confere a nota, o lançamento de abertura, a venda, o cliente e a fila original. A decisão fica em `fiado_origin_review`. Com evidência suficiente, o aparelho enfileira `fiadoNoteRecovery`. O servidor confere a origem contra o evento aceito na mesma empresa e dispositivo. O registro `FiadoNote` aponta para o dispositivo e evento de conferência. O evento preserva o vínculo com a venda original e sua decisão de aceite ou conflito. Histórico incompleto, caixa sem comprovação ou perda do dispositivo podem exigir conferência administrativa. A rotina não recupera vencimento ou identidade a partir do saldo.
 
-O SQLite guarda eventos de fiado pendentes em `fiado_pull_pending` antes de salvar o cursor. O sincronizador tenta reaplicá-los após o pull, inclusive em ciclos sem novos eventos. A pendência mantém o diagnóstico parcial enquanto outras mudanças avançam. O teste HTTP integrado cobre o checkout, a hidratação do cliente via snapshot, o pull de abertura e recebimento, a recuperação histórica e o reenvio em bancos descartáveis. A validação em aparelhos físicos, a concorrência de duas filas offline e a apresentação separada dos saldos confirmado e local continuam pendentes.
+O SQLite guarda eventos de fiado pendentes em `fiado_pull_pending` antes de salvar o cursor. O sincronizador tenta reaplicá-los após o pull, inclusive em ciclos sem novos eventos. A pendência mantém o diagnóstico parcial enquanto outras mudanças avançam. O teste HTTP integrado cobre o checkout, a hidratação do cliente via snapshot, o pull de abertura e recebimento, a recuperação histórica e o reenvio em bancos descartáveis. A validação em aparelhos físicos continua pendente.
 
 Versões antigas que não conhecem `fiadoReceipt` não aplicam essa projeção ao histórico local. Seu saldo não deve ser tratado como atualizado até que haja um procedimento de recuperação ou atualização compatível.
 
 Pagamentos de vendas com uso ou geração de haver permanecem em conflito até que o livro central possa comprovar os efeitos, inclusive para sessões antigas e pagamentos sem sessão identificada. Isso é uma limitação intencional de compatibilidade: não significa que a venda ou o pagamento foram conciliados.
+
+## Duas filas financeiras offline
+
+O teste HTTP de concorrência cria uma nota de R$ 100, dois participantes de um caixa V3 e dois SQLite independentes. Cada instância do sincronizador operacional Flutter registra o pagamento localmente e usa a API e o PostgreSQL descartáveis. O teste inclui as duas ordens sequenciais, duas requisições liberadas em paralelo e a perda da resposta HTTP após o commit do servidor.
+
+| Recebimentos offline | Efeitos confirmados no servidor | Resultado após o pull |
+| --- | --- | --- |
+| R$ 40 e R$ 30 | Dois pagamentos, dois eventos financeiros e dois movimentos de caixa vinculados | Ambos os SQLite mostram R$ 30 |
+| R$ 70 e R$ 70 | Um pagamento, um evento financeiro e um movimento vinculado | Ambos mostram R$ 30. O aparelho que recebeu o conflito conserva o lançamento de R$ 70 e seu movimento para conferência |
+
+O saldo confirmado é o último saldo de pagamentos observado no servidor para a nota identificada. A versão 42 do SQLite começa com o confirmado desconhecido e mantém o estimado local disponível offline. O detalhe da nota mostra os valores pendentes e contestados. O pull confere a identidade do pagamento local, marca o lançamento e recalcula a estimativa na mesma transação. Um pagamento em conflito sai da estimativa e permanece no histórico. A comprovação cobre o saldo da nota e seus vínculos de caixa. O destino do dinheiro recebido no aparelho em conflito ainda depende de conferência.
+
+### Evidência para a abertura histórica
+
+A recuperação automática exige continuidade da sessão. O servidor registra no evento a sessão autenticada, validada em banco, junto da empresa, do usuário e do aparelho. Uma renovação que preserva a sessão mantém o vínculo. Um novo login, mesmo na mesma instalação, gera outra sessão e exige conferência administrativa. Os eventos anteriores à migração têm o vínculo desconhecido. O reprocessamento usa a procedência registrada ao receber o evento. Essa evidência identifica a sessão operacional e não constitui atestado de hardware.
+
+### Cancelamentos e estornos
+
+O cancelamento local da venda grava, em uma transação SQLite, a mudança de estado e as compensações aplicáveis de caixa, fiado e haver. Para fiado, preserva os recebimentos, agrupa a devolução pelo meio de pagamento comprovado e acrescenta o lançamento de cancelamento. A segunda tentativa encontra a venda cancelada. O estorno local de haver mantém o lançamento original e grava uma compensação ligada a ele por `reversed_transaction_id`. O serviço legado de vendas no servidor mantém a data da primeira transição para cancelada, inclusive em chamadas concorrentes. A rota legada de evento financeiro admite `sale_canceled` e `fiado_payment`. A atualização legada de status, por si só, não registra a autoria nem as compensações necessárias para conciliar uma venda cancelada entre aparelhos. O protocolo operacional ainda não oferece reversão individual de recebimento de fiado.
+
+Para implementar as compensações centrais, cada comando precisa identificar a empresa, venda, nota, pagamento ou entrada de haver original, valor, meio e caixa a compensar, além de uma identidade idempotente, motivo, autor e sessão autenticados. O servidor precisa serializar a decisão com pagamentos concorrentes e gravar as compensações e seus vínculos com o histórico na mesma transação. A projeção de pull precisará de uma revisão que admita aumento confirmado do saldo após reversão e preserve pagamentos locais pendentes.
+
+Faltam decisões sobre prioridade entre cancelamento e recebimento offline, reversões totais ou parciais permitidas, devolução após fechamento de caixa e haver já utilizado. A conferência administrativa deve decidir o destino de pagamentos contestados e registrar a evidência e a autorização. Esses casos continuam fora do contrato de recebimento atual. A homologação em aparelhos físicos e a validação operacional de fechamento permanecem abertas.
