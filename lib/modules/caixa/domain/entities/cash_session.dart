@@ -3,6 +3,8 @@ import 'cash_enums.dart';
 class CashSession {
   const CashSession({
     this.closingDetails,
+    this.pendingFinancialConflicts = 0,
+    this.closedWithPendingReconciliation = false,
     this.workspaceVersion = 2,
     this.employeeId,
     this.revision = 0,
@@ -30,6 +32,8 @@ class CashSession {
   });
 
   final Map<String, dynamic>? closingDetails;
+  final int pendingFinancialConflicts;
+  final bool closedWithPendingReconciliation;
   final int workspaceVersion;
   final String? employeeId;
   final int revision;

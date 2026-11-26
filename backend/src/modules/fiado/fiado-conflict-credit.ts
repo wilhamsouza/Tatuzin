@@ -59,9 +59,10 @@ async function recordCreditCash(tx: Tx, context: AppContext, session: CashSessio
     companyId: session.companyId, saleId, localUuid, eventType: type, amountCents: cents,
     paymentType: method, metadata: audit, createdAt,
   }});
+  const notes = cents > 0 ? 'Recebimento destinado a haver com autorização registrada.' : 'Estorno de haver de recebimento contestado.';
   const movement = await tx.cashEvent.create({data: {
     companyId: session.companyId, cashSessionId: session.id, eventType: type, localUuid,
-    amountCents: cents, paymentMethod: method, referenceType: 'financialEvent', referenceId: financial.id, createdAt,
+    amountCents: cents, paymentMethod: method, referenceType: 'financialEvent', referenceId: financial.id, notes, createdAt,
   }});
   await tx.cashPaymentLink.create({data: {companyId: session.companyId,
     financialEventId: financial.id, cashEventId: movement.id, actorUserId: context.user.id}});

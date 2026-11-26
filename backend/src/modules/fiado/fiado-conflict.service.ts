@@ -1,12 +1,12 @@
+import { requireFinancialReview } from '../cash/cash-financial-review';
 import { SyncVersionService } from '../sync/sync-version.service';
 import { conflictCreditDecision, issueConflictCredit, requireCreditWrite } from './fiado-conflict-credit';
 import { isDeepStrictEqual } from 'node:util';
-import type { CashSession, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../database/prisma';
 import { AppError } from '../../shared/http/app-error';
 import type { AppContext } from '../app/app-context.types';
-import { hasEmployeePermission } from '../employees/employee-permissions';
 import { asRecord, firstString } from '../sync/materializers/payload-utils';
 import { confirmedFiadoBalance } from './confirmed-fiado-balance';
 
@@ -31,14 +31,6 @@ export const fiadoConflictQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
-export function requireFinancialReview(context: AppContext) {
-  if (!['OWNER', 'ADMIN'].includes(context.membership.role) ||
-      !hasEmployeePermission(context.membership.permissions, 'reports.advanced') ||
-      !hasEmployeePermission(context.membership.permissions, 'employees.manage')) {
-    throw new AppError('Sem permissão para conciliação financeira.', 403, 'FINANCIAL_REVIEW_FORBIDDEN');
-  }
-}
-
 const whereFiado = {entity: 'fiadoReceipt', code: {in: [
   'FIADO_PAYMENT_EXCEEDS_BALANCE', 'CASH_WORKSPACE_CLOSED', 'FIADO_SALE_INVALID',
 ]}};
@@ -47,15 +39,6 @@ const include = {
   device: {select: {id: true, deviceLabel: true}},
 } satisfies Prisma.SyncConflictInclude;
 type Conflict = Prisma.SyncConflictGetPayload<{include: typeof include}>;
-
-export async function pendingCashFiado(tx: Prisma.TransactionClient, session: CashSession) {
-  return tx.syncConflict.findMany({
-    where: {companyId: session.companyId, userId: session.userId ?? '',
-      entity: 'fiadoReceipt', status: 'OPEN',
-      syncEvent: {payload: {path: ['cashSessionUuid'], equals: session.localUuid}}},
-    select: {id: true, code: true, entityLocalId: true},
-  });
-}
 
 export class FiadoConflictService {
   async list(context: AppContext, input: z.infer<typeof fiadoConflictQuerySchema>) {

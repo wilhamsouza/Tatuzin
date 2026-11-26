@@ -1,4 +1,4 @@
-import { pendingCashFiado } from '../fiado/fiado-conflict.service';
+import { pendingCashFiado } from '../cash/cash-financial-review';
 import { cashReceiptSummary } from "../cash/cash-receipt-summary";
 import { CashDivergenceReviewService, canReviewCash } from "../cash/cash-divergence-review.service";
 import type { Prisma } from '@prisma/client';
@@ -2113,6 +2113,10 @@ function saleStatusLabel(status: string) {
 
 function cashEventTitle(type: string) {
   const normalized = type.toLowerCase();
+  if (normalized === 'recebimento_fiado') return 'Recebimento de fiado';
+  if (normalized === 'estorno_recebimento_fiado') return 'Estorno de recebimento de fiado';
+  if (normalized === 'fiado_conflict_credit') return 'Recebimento destinado a haver';
+  if (normalized === 'fiado_conflict_credit_reversal') return 'Estorno de haver';
   if (normalized.includes('sangria') || normalized.includes('withdraw')) {
     return 'Sangria';
   }

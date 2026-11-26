@@ -6,7 +6,7 @@ import type { AppContext } from '../app/app-context.types';
 import { invalidateCashWorkspaceClosure, lockCashWorkspaceSession } from '../cash/cash-workspace.service';
 import { SyncVersionService } from '../sync/sync-version.service';
 import { confirmedFiadoBalance, confirmedFiadoSnapshot } from './confirmed-fiado-balance';
-import { requireFinancialReview } from './fiado-conflict.service';
+import { requireFinancialReview } from '../cash/cash-financial-review';
 
 export const fiadoReversalSchema = z.object({
   requestId: z.string().uuid(),
@@ -112,7 +112,7 @@ export class FiadoReversalService {
         metadata, createdAt: now}});
       const cash = await tx.cashEvent.create({data: {companyId, cashSessionId: session.id, localUuid,
         eventType: 'estorno_recebimento_fiado', amountCents: reversal.amountCents, paymentMethod: payment.paymentMethod,
-        referenceType: 'financialEvent', referenceId: reversal.id, createdAt: now}});
+        referenceType: 'financialEvent', referenceId: reversal.id, notes: 'Estorno integral de recebimento de fiado.', createdAt: now}});
       await tx.cashPaymentLink.create({data: {companyId, financialEventId: reversal.id, cashEventId: cash.id, actorUserId: context.user.id}});
       await invalidateCashWorkspaceClosure(tx, session);
       const serverVersion = await new SyncVersionService().nextCompanyVersion(tx, companyId);

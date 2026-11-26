@@ -1,4 +1,4 @@
-import { pendingCashFiado, requireFinancialReview } from '../fiado/fiado-conflict.service';
+import { pendingCashFiado, requireFinancialReview } from './cash-financial-review';
 import { randomUUID } from 'node:crypto';
 import type { CashSession, Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -206,8 +206,9 @@ export class CashWorkspaceService {
     }
     return this.serialize(tx, session, true);
    }
-   if (closure.status !== 'PENDING_SYNC' || input.revision !== session.workspaceRevision ||
-       closure.ledgerRevision !== input.revision || closure.generation !== input.generation) {
+   if (!activeStates.includes(closure.status) || input.revision !== session.workspaceRevision ||
+       closure.ledgerRevision !== input.revision || closure.generation !== input.generation ||
+       asRecord(closure.originalCount).expectedRevision !== input.revision) {
     deny('Nova conferência obrigatória.', 'CASH_CLOSURE_REVIEW_REQUIRED', 409);
    }
    const pending = await pendingCashFiado(tx, session);
@@ -246,7 +247,7 @@ export class CashWorkspaceService {
    const expected=selected.status==='closed'?selected.expectedBalanceCents:cashWorkspaceLedgerExpected(selected.openingBalanceCents,movements.filter(event=>event.cashSessionId===selected.id));
    const pendingFinance = await pendingCashFiado(tx, selected);
    const dto=this.dto(selected,selected.participants,selected.closureRequests[0]??null,expected,true,pendingFinance);
-   return {employee:{id:selected.userId,name:selected.user?.name??'Funcionario'},activeSessionId:selected.status==='open'?selected.id:null,sessionUuid:selected.localUuid,sessionIds:[selected.id],status:dto.status,expectedBalanceCents:dto.expectedBalanceCents,countedBalanceCents:dto.closureRequest?.countedBalanceCents??null,differenceCents:dto.closureRequest?.differenceCents??null,participants:dto.participants,pendingReasons:[...(dto.status==='REVIEW_REQUIRED'?['BALANCE_CHANGED_RECONFIRM_REQUIRED']:dto.status==='PENDING_SYNC'?['AWAITING_PARTICIPANT_SYNC']:[]), ...(pendingFinance.length ? ['FINANCIAL_RECONCILIATION_REQUIRED'] : [])],financialConflicts:pendingFinance,exceptionalClosure:dto.exceptionalClosure,revision:dto.revision,closureRequest:dto.closureRequest,canCloseExceptionally:dto.closureRequest?.status==='PENDING_SYNC'&&hasEmployeePermission(context.membership.permissions,'employees.manage'),canReview:selected.status==='closed'&&canReviewCash(context)};
+   return {employee:{id:selected.userId,name:selected.user?.name??'Funcionario'},activeSessionId:selected.status==='open'?selected.id:null,sessionUuid:selected.localUuid,sessionIds:[selected.id],status:dto.status,expectedBalanceCents:dto.expectedBalanceCents,countedBalanceCents:dto.closureRequest?.countedBalanceCents??null,differenceCents:dto.closureRequest?.differenceCents??null,participants:dto.participants,pendingReasons:[...(dto.status==='REVIEW_REQUIRED'?['BALANCE_CHANGED_RECONFIRM_REQUIRED']:dto.status==='PENDING_SYNC'?['AWAITING_PARTICIPANT_SYNC']:[]), ...(pendingFinance.length ? ['FINANCIAL_RECONCILIATION_REQUIRED'] : [])],financialConflicts:pendingFinance,exceptionalClosure:dto.exceptionalClosure,revision:dto.revision,closureRequest:dto.closureRequest,canCloseExceptionally:activeStates.includes(dto.closureRequest?.status ?? '') && asRecord(selected.closureRequests[0]?.originalCount).expectedRevision===dto.revision && hasEmployeePermission(context.membership.permissions,'employees.manage'),canReview:selected.status==='closed'&&canReviewCash(context)};
   }));
   const legacySessions=await tx.cashSession.count({where:{companyId:context.company.id,workspaceVersion:{not:3}}});
   return {version:3,summary:{openEmployees:employees.filter(e=>e.activeSessionId !== null).length,pendingEmployees:employees.filter(e=>['PENDING_SYNC','REVIEW_REQUIRED',closedWithPending].includes(e.status)||e.financialConflicts.length>0).length,totalExpectedBalanceCents:employees.filter(e=>e.activeSessionId !== null).reduce((sum,e)=>sum+(e.expectedBalanceCents??0),0),confirmedCountedBalanceCents:employees.filter(e=>e.status==='CLOSED').reduce((sum,e)=>sum+(e.countedBalanceCents??0),0),legacySessions,expectedScope:'ACTIVE_EMPLOYEE_REGISTERS',confirmedCountedScope:'LATEST_CLOSED_PER_EMPLOYEE_WITHOUT_ACTIVE_REGISTER'},employees,legacySessionsPresent:legacySessions>0};

@@ -228,7 +228,7 @@ async function financialFixture() {
 
 test('conflito aparece no caixa, bloqueia fechamento normal e autoriza fechamento excepcional auditado', async () => {
   const f = await financialFixture();
-  const first = f.receipt(7000), second = f.receipt(7000);
+  const first = f.receipt(7000), second = f.receipt(7000, 'dinheiro');
   assert.equal((await f.push(first)).accepted.length, 1);
   assert.equal((await f.push(second)).conflicts[0].code, 'FIADO_PAYMENT_EXCEEDS_BALANCE');
   const open = await call(f.operator, 'GET', '/app/cash/workspace');
@@ -236,16 +236,18 @@ test('conflito aparece no caixa, bloqueia fechamento normal e autoriza fechament
   const path = `/app/cash/sessions/${open.session.uuid}/closure-requests`;
   const requestId = randomUUID();
   const counting = await call(f.operator, 'POST', path, {requestId, expectedRevision: open.session.revision,
-    countedBalanceCents: 0, localExpectedBalanceCents: 0});
+    countedBalanceCents: 7000, localExpectedBalanceCents: 7000});
+  assert.equal(counting.session.status, 'REVIEW_REQUIRED');
   const {generation, revision} = counting.session.closureRequest;
   await call(f.operator, 'POST', `${path}/${requestId}/ack`, {generation, revision, drained: true}, 409);
-  const exception = {requestId: randomUUID(), generation, revision, reason: 'Conflito de Pix em conferência'};
+  const exception = {requestId: randomUUID(), generation, revision, reason: 'Recebimento em dinheiro em conferência'};
   const close = `${path}/${requestId}/close-exceptionally`;
   await call(f.operator, 'POST', close, exception, 403);
   await call(f.otherTenant, 'POST', close, exception, 404);
   const closed = await call(f.owner, 'POST', close, exception);
   assert.equal(closed.status, 'CLOSED_WITH_PENDING_RECONCILIATION');
   assert.equal(closed.exceptionalClosure.actorUserId, f.owner.userId);
+  assert.equal(closed.closingDetails.differenceCents, 7000);
   assert.deepEqual(closed.exceptionalClosure.pendingConflictIds, [conflictId]);
   assert.deepEqual(await call(f.owner, 'POST', close, exception), closed);
   const reversal = {requestId: randomUUID(), reason: 'Devolução solicitada após fechamento',
@@ -254,12 +256,12 @@ test('conflito aparece no caixa, bloqueia fechamento normal e autoriza fechament
   assert.equal(reverse.error.code, 'FIADO_REVERSAL_CASH_CLOSED');
   await call(f.operator, 'GET', '/app/cash/fiado-conflicts', undefined, 403);
   const settle = `/app/cash/fiado-conflicts/${conflictId}/resolve`;
-  const proof = {requestId: randomUUID(), decision: 'NOT_RECEIVED', reason: 'Operadora de Pix confirmou falha', evidenceReference: 'extrato'};
+  const proof = {requestId: randomUUID(), decision: 'REFUNDED_EXTERNALLY', reason: 'Devolução integral conferida pelo proprietário', evidenceReference: 'conferência', refundReference: 'comprovante', refundedAmountCents: 7000, refundOutsideCashSession: true};
   await call(f.operator, 'POST', settle, proof, 403);
   await call(f.otherTenant, 'POST', settle, proof, 404);
   await call(f.operator, 'POST', `/sync/conflicts/${conflictId}/resolve`, {resolution: {}}, 409);
   const reviewed = await call(f.owner, 'POST', settle, proof);
-  assert.equal(reviewed.funds, 'NOT_RECEIVED');
+  assert.equal(reviewed.funds, 'RECEIVED_AND_REFUNDED_EXTERNALLY');
   assert.equal((await f.push(second)).conflicts.length, 1);
   const late = await f.push(f.receipt(1000));
   assert.equal(late.conflicts[0].code, 'CASH_WORKSPACE_CLOSED');

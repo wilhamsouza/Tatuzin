@@ -1,5 +1,5 @@
 import { conflictCreditReversalSchema, reverseConflictCredit } from '../fiado/fiado-conflict-credit';
-import { requireFinancialReview } from '../fiado/fiado-conflict.service';
+import { requireFinancialReview } from '../cash/cash-financial-review';
 import { FiadoReversalService, fiadoReversalSchema, fiadoCancellationSchema } from '../fiado/fiado-reversal.service';
 import { FiadoConflictService, fiadoConflictQuerySchema, fiadoConflictResolutionSchema } from '../fiado/fiado-conflict.service';
 import { CashWorkspaceService, workspaceOpenSchema, workspaceJoinSchema, workspaceCloseSchema, workspaceAckSchema, exceptionalClosureSchema } from "../cash/cash-workspace.service";

@@ -1281,6 +1281,10 @@ class SqliteCashRepository implements CashRepository {
       closingDetails: closing.isEmpty
           ? null
           : Map<String, dynamic>.unmodifiable(closing),
+      pendingFinancialConflicts:
+          (workspace['financialConflicts'] as List?)?.length ?? 0,
+      closedWithPendingReconciliation:
+          workspace['status'] == 'CLOSED_WITH_PENDING_RECONCILIATION',
       workspaceVersion: workspace.isEmpty ? 2 : 3,
       employeeId: workspace['employeeId'] as String?,
       revision: workspace['revision'] as int? ?? 0,

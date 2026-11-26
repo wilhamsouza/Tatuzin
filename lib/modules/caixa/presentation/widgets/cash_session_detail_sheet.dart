@@ -105,6 +105,18 @@ class _CashSessionDetailBody extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
       children: [
+        if (session.closedWithPendingReconciliation ||
+            session.pendingFinancialConflicts > 0)
+          AppSectionCard(
+            title: session.closedWithPendingReconciliation
+                ? 'Fechado com pendências de conciliação'
+                : 'Pendências financeiras',
+            child: Text(
+              session.pendingFinancialConflicts > 0
+                  ? 'Recebimentos contestados neste caixa: ${session.pendingFinancialConflicts}.'
+                  : 'Fechamento excepcional registrado neste caixa.',
+            ),
+          ),
         if (session.closingDetails != null)
           AppSectionCard(
             title: 'Conferência final',
