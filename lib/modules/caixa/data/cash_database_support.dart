@@ -74,6 +74,16 @@ abstract final class CashDatabaseSupport {
     }
   }
 
+  static Future<bool> hasOpenEmployeeCash(DatabaseExecutor db) async {
+    final row = await getOpenSessionRow(db);
+    if (row == null) return false;
+    final owner = await CashWorkspaceStore.read(
+      db,
+      'cash.owner:${row['uuid']}',
+    );
+    return owner['version'] == 3;
+  }
+
   static Future<int> requireOpenSessionId(DatabaseExecutor db) async {
     return requireOpenSessionIdWithMessage(
       db,
@@ -199,6 +209,10 @@ abstract final class CashDatabaseSupport {
     }
 
     final sessionUuid = sessionRows.first['uuid'] as String;
+    final cashOwner = expenseOrigin == null
+        ? const <String, dynamic>{}
+        : await CashWorkspaceStore.read(db, 'cash.owner:$sessionUuid');
+    final expenseUsesWorkspace = cashOwner['version'] == 3;
     final uuid = IdGenerator.next();
     final id = await db.insert(TableNames.caixaMovimentos, {
       'uuid': uuid,
@@ -227,7 +241,7 @@ abstract final class CashDatabaseSupport {
         event: OperationalSyncEvent(
           eventId: uuid,
           feature: 'pdv',
-          entity: 'cashMovement',
+          entity: expenseUsesWorkspace ? 'cashExpensePayment' : 'cashMovement',
           operation: 'create',
           entityLocalId: uuid,
           occurredAt: timestamp,

@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 export const ALLOWED_LOCAL_FIRST_SYNC_ENTITIES = [
   'cashSession',
   'cashMovement',
+    'cashExpensePayment',
   'operationalOrder',
   'operationalOrderItem',
   'sale',

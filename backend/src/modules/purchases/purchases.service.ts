@@ -243,6 +243,14 @@ export class PurchasesService {
     const payments = this.resolvePayments(input.payments);
 
     const purchase = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Purchase" WHERE "companyId"=${companyId} AND id=${purchaseId} FOR UPDATE`;
+      const current = await tx.purchasePayment.findMany({where: {purchaseId}});
+      const linked = current.length > 0 && await tx.cashEvent.findFirst({where: {
+        companyId, referenceType: 'purchasePayment', referenceId: {in: current.map(payment => payment.id)},
+      }});
+      if (linked) {
+        throw new AppError('Compra com pagamentos de caixa exige conciliação para edição.', 409, 'PURCHASE_PAYMENT_LOCKED');
+      }
       await tx.purchaseItem.deleteMany({
         where: { purchaseId },
       });

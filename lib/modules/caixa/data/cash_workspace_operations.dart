@@ -95,7 +95,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     final rows = await db.query(
       TableNames.operationalSyncEvents,
       where:
-          "entity IN ('cashMovement', 'fiadoReceipt') AND financial_review_decision IS NULL",
+          "entity IN ('cashMovement', 'cashExpensePayment', 'fiadoReceipt') AND financial_review_decision IS NULL",
     );
     for (final row in rows) {
       final payload =

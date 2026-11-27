@@ -552,6 +552,40 @@ test('recuperação e fechamento excepcional de caixa legado preservam a autoria
   await call(f.owner,'POST',path,{...input,requestId:randomUUID()},409);
 });
 
+test('fila de despesas reenviada aplica pagamento e saída juntos após a dependência', async () => {
+  const owner = await withSession(await actor());
+  const companyId = owner.companyId;
+  const cash = await call(owner,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:8000});
+  const occurredAt = new Date().toISOString();
+  const expense = (expenseOrigin: Record<string,unknown>) => {
+    const uuid = randomUUID();
+    return {eventId:uuid, feature:'pdv', entity:'cashExpensePayment', operation:'create', entityLocalId:uuid, occurredAt,
+      payload:{uuid, cashSessionUuid:cash.session.uuid, amountCents:-500, paymentMethod:'dinheiro', expenseOrigin}};
+  };
+  const push = (event: Record<string,unknown>) => call(owner,'POST','/sync/push',{protocolVersion:2,events:[event]},202);
+  const costUuid = randomUUID();
+  const first = expense({version:1,kind:'cost',costUuid});
+  assert.equal((await push(first)).pending.length,1);
+  assert.equal(await prisma.cashEvent.count({where:{companyId}}),0);
+  const cost = await prisma.cost.create({data:{companyId,localUuid:costUuid,description:'Custo',type:'fixed',referenceDate:new Date(),amountCents:500}});
+  assert.equal((await push(first)).accepted.length,1);
+  assert.equal((await push(first)).duplicates.length,1);
+  assert.equal((await prisma.cost.findUniqueOrThrow({where:{id:cost.id}})).status,'paid');
+
+  const supplier = await prisma.supplier.create({data:{companyId,localUuid:randomUUID(),name:'Fornecedor'}});
+  const purchase = await prisma.purchase.create({data:{companyId,supplierId:supplier.id,localUuid:randomUUID(),
+    status:'pendente',subtotalCents:500,finalAmountCents:500,pendingAmountCents:500,purchasedAt:new Date()}});
+  const pivot = {version:1,kind:'purchase',purchaseUuid:purchase.localUuid};
+  const one = expense({...pivot,paymentUuid:randomUUID()});
+  const two = expense({...pivot,paymentUuid:randomUUID()});
+  const batch = await Promise.all([push(one),push(two)]);
+  assert.equal(batch.reduce((sum,result) => sum+result.accepted.length,0),1);
+  assert.equal(batch.reduce((sum,result) => sum+result.conflicts.length,0),1);
+  assert.equal(await prisma.purchasePayment.count({where:{purchaseId:purchase.id}}),1);
+  assert.equal((await prisma.purchase.findUniqueOrThrow({where:{id:purchase.id}})).pendingAmountCents,0);
+  assert.equal((await call(owner,'GET','/app/cash/workspace')).session.expectedBalanceCents,7000);
+});
+
 test('recuperação exige a sessão original e isola os dados por empresa', async () => {
   const legacyActor = await actor();
   const origin = await withSession(legacyActor);

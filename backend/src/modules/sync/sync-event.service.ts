@@ -1328,6 +1328,7 @@ export class SyncEventService {
       case "cashSession":
         return this.cashSessionProjection(context.company.id, event);
       case "cashMovement":
+      case "cashExpensePayment":
         return this.cashMovementProjection(context.company.id, event);
       case "operationalOrder":
         return this.operationalOrderProjection(context.company.id, event);
@@ -1382,6 +1383,7 @@ export class SyncEventService {
     return [
       "cashSession",
       "cashMovement",
+      "cashExpensePayment",
       "operationalOrder",
       "operationalOrderItem",
       "sale",

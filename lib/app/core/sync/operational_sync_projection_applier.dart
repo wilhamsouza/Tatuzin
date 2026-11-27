@@ -207,6 +207,7 @@ class SqliteOperationalSyncProjectionApplier
           await _applyCashSession(txn, change, projection);
           break;
         case 'cashMovement':
+        case 'cashExpensePayment':
           await _applyCashMovement(txn, change, projection);
           break;
         case 'operationalOrder':

@@ -5,6 +5,7 @@ abstract final class OperationalSyncPolicy {
   static const allowedLocalFirstEntities = <String>{
     'cashSession',
     'cashMovement',
+    'cashExpensePayment',
     'operationalOrder',
     'operationalOrderItem',
     'sale',

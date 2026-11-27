@@ -168,6 +168,9 @@ class PurchasesRepositoryImpl
   @override
   Future<PurchaseDetail> registerPayment(PurchasePaymentInput input) async {
     _operationalContext.ensureOperationalWriteAllowed();
+    if (await _localRepository.hasOpenEmployeeCash()) {
+      return _localRepository.registerPayment(input);
+    }
     if (_shouldUseErpRemoteWrite) {
       final purchase = await _localRepository
           .findPurchaseForSync(input.purchaseId)

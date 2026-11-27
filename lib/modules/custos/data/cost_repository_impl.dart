@@ -67,9 +67,11 @@ class CostRepositoryImpl implements CostRepository {
   }
 
   @override
-  Future<CostEntry> markCostPaid(MarkCostPaidInput input) {
+  Future<CostEntry> markCostPaid(MarkCostPaidInput input) async {
     _operationalContext?.ensureOperationalWriteAllowed();
-    if (_shouldUseRemoteWrite) {
+    if (_shouldUseRemoteWrite &&
+        (!input.registerInCash ||
+            !await _localRepository.hasOpenEmployeeCash())) {
       return _markPaidRemoteFirst(input);
     }
     return _localRepository

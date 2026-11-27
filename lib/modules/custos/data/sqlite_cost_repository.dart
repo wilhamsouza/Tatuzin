@@ -270,6 +270,9 @@ class SqliteCostRepository implements CostRepository {
     });
   }
 
+  Future<bool> hasOpenEmployeeCash() async =>
+      CashDatabaseSupport.hasOpenEmployeeCash(await _loadDatabase());
+
   Future<CostEntry> upsertFromRemote(RemoteCostRecord remote) async {
     _ensureTenantBoundWrites();
     final database = await _loadDatabase();
@@ -309,6 +312,16 @@ class SqliteCostRepository implements CostRepository {
       }
 
       localId = existingRows.first['id'] as int;
+      final localMovement = existingRows.first['caixa_movimento_id'];
+      if (localMovement != null && remote.paidAt == null) {
+        final pending = await txn.rawQuery(
+          'SELECT e.event_id FROM ${TableNames.operationalSyncEvents} e '
+          'JOIN ${TableNames.caixaMovimentos} m ON m.uuid=e.entity_local_id '
+          "WHERE e.entity='cashExpensePayment' AND m.id=?",
+          [localMovement],
+        );
+        if (pending.isNotEmpty) return;
+      }
       await txn.update(
         TableNames.custos,
         values,

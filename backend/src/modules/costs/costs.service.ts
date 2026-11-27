@@ -215,6 +215,10 @@ export class CostsService {
       throw new AppError('Sem permissão para registrar o pagamento no caixa.', 403, 'COST_CASH_FORBIDDEN');
     }
     return prisma.$transaction(async tx => {
+      const openRegister = input.registerInCash ? await tx.cashSession.findFirst({
+        where: {companyId, userId: context.user.id, workspaceVersion: 3, status: 'open'},
+      }) : null;
+      const session = openRegister && await lockCashWorkspaceSession(tx, openRegister.id, companyId);
       await tx.$queryRaw`SELECT id FROM "Cost" WHERE id = ${id} AND "companyId" = ${companyId} FOR UPDATE`;
       const existing = await tx.cost.findFirst({where: {id, companyId}});
       if (!existing) throw new AppError('Custo nao encontrado.', 404, 'COST_NOT_FOUND');
@@ -235,9 +239,6 @@ export class CostsService {
       }
 
       if (input.registerInCash) {
-        const candidate = await tx.cashSession.findFirst({where: {companyId, userId: context.user.id,
-          workspaceVersion: 3, status: 'open'}});
-        const session = candidate && await lockCashWorkspaceSession(tx, candidate.id, companyId);
         const participant = session && await tx.cashWorkspaceParticipant.findUnique({
           where: {sessionId_deviceId: {sessionId: session.id, deviceId: context.device.id}},
         });

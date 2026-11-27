@@ -1,3 +1,4 @@
+import { materializeExpensePayment } from './cash-expense-payment';
 import { guardCashWorkspaceWrite, recordCashWorkspaceWrite } from "../../cash/cash-workspace-sync";
 import { CashMovementMaterializer } from './cash-movement.materializer';
 import { CashSessionMaterializer } from './cash-session.materializer';
@@ -37,7 +38,9 @@ export class SyncMaterializerService {
   ): Promise<SyncMaterializerResult> {
     const guarded = await guardCashWorkspaceWrite(input);
     if (guarded.result != null) return guarded.result;
-    const result = await this.materializeDomain(input);
+    const result = input.event.entity === 'cashExpensePayment'
+      ? await materializeExpensePayment(input, guarded.session)
+      : await this.materializeDomain(input);
     if (guarded.session != null) await recordCashWorkspaceWrite(input,guarded.session,result);
     return result;
   }
