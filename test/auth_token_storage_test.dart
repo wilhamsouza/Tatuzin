@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tatuzin/app/core/network/endpoint_config.dart';
 import 'package:tatuzin/app/core/session/auth_token_storage.dart';
+import 'package:tatuzin/app/core/session/cached_session_storage.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -11,6 +13,34 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(const <String, Object>{});
   });
+
+  test(
+    'piloto separa sessão e tokens do ambiente anterior',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'session.cached.user_id': 'old-user',
+        'session.cached.company_id': 'old-tenant',
+        'session.cached.client_instance_id': 'old-device',
+      });
+      final secure = _MemorySecureTokenStore(
+        values: {accessTokenKey: 'old-access', refreshTokenKey: 'old-refresh'},
+      );
+      final storage = SecureAuthTokenStorage(secureTokenStore: secure);
+      expect(await storage.readAccessToken(), isNull);
+      expect(await storage.readRefreshToken(), isNull);
+      expect(
+        await SharedPreferencesCachedSessionStorage().readSession(),
+        isNull,
+      );
+      await storage.saveTokens(
+        accessToken: 'test-access',
+        refreshToken: 'test-refresh',
+      );
+      expect(await storage.readAccessToken(), 'test-access');
+      expect(await secure.read(key: accessTokenKey), 'old-access');
+    },
+    skip: !EndpointConfig.isPilotBuild,
+  );
 
   test('saveTokens grava tokens no storage seguro e remove legado', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{

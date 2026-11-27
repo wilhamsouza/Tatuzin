@@ -4,6 +4,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../network/endpoint_config.dart';
+
 class AuthClientContext {
   const AuthClientContext({
     required this.clientType,
@@ -92,14 +94,20 @@ class SecureAuthTokenStorage implements AuthTokenStorage {
 
   final SecureTokenStore _secureTokenStore;
 
-  static const String _accessTokenKey = 'session.remote_access_token';
-  static const String _refreshTokenKey = 'session.remote_refresh_token';
-  static const String _clientTypeKey = 'session.remote_client_type';
+  static const String _accessTokenKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_access_token';
+  static const String _refreshTokenKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_refresh_token';
+  static const String _clientTypeKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_client_type';
   static const String _clientInstanceIdKey =
-      'session.remote_client_instance_id';
-  static const String _deviceLabelKey = 'session.remote_device_label';
-  static const String _platformKey = 'session.remote_platform';
-  static const String _appVersionKey = 'session.remote_app_version';
+      '${EndpointConfig.pilotSessionPrefix}session.remote_client_instance_id';
+  static const String _deviceLabelKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_device_label';
+  static const String _platformKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_platform';
+  static const String _appVersionKey =
+      '${EndpointConfig.pilotSessionPrefix}session.remote_app_version';
 
   static final Random _random = Random.secure();
 

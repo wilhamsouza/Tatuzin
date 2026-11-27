@@ -10,6 +10,11 @@ class EndpointConfig {
   static const String localDevelopmentBaseUrl = 'http://10.0.2.2:4000';
   static const bool _isReleaseBuild = bool.fromEnvironment('dart.vm.product');
   static const String _compileTimeBaseUrl = String.fromEnvironment(envKey);
+  static const bool isPilotBuild = bool.fromEnvironment('TATUZIN_PILOT');
+  static const String pilotSessionPrefix = isPilotBuild
+      ? 'pilot.$_compileTimeBaseUrl.'
+      : '';
+  static const String pilotTunnelBaseUrl = 'http://127.0.0.1:45870';
 
   const EndpointConfig({
     this.baseUrl,
@@ -44,7 +49,7 @@ class EndpointConfig {
   static bool get isProductionEndpointLocked => _isReleaseBuild;
 
   static bool get allowTechnicalEndpointOverride =>
-      !isProductionEndpointLocked && kDebugMode;
+      !isPilotBuild && !isProductionEndpointLocked && kDebugMode;
 
   static String get productionResolvedBaseUrl =>
       normalizeBaseUrl(productionApiUrl, apiVersion: defaultApiVersion)!;
@@ -70,12 +75,39 @@ class EndpointConfig {
   static String resolveBuildBaseUrl({
     String configuredBaseUrl = _compileTimeBaseUrl,
     bool isReleaseBuild = _isReleaseBuild,
+    bool pilotBuild = isPilotBuild,
     String apiVersion = defaultApiVersion,
   }) {
     final explicitBaseUrl = normalizeBaseUrl(
       configuredBaseUrl,
       apiVersion: apiVersion,
     );
+    if (pilotBuild) {
+      final endpoint = explicitBaseUrl == null
+          ? null
+          : Uri.tryParse(explicitBaseUrl);
+      final host = endpoint?.host.toLowerCase().replaceFirst(
+        RegExp(r'[.]$'),
+        '',
+      );
+      final isolated =
+          endpoint != null &&
+          host != null &&
+          host.isNotEmpty &&
+          endpoint.userInfo.isEmpty &&
+          endpoint.path.isEmpty &&
+          !endpoint.hasQuery &&
+          !endpoint.hasFragment &&
+          (explicitBaseUrl == pilotTunnelBaseUrl ||
+              (endpoint.scheme == 'https' &&
+                  host != 'tatuzin.com.br' &&
+                  !host.endsWith('.tatuzin.com.br')));
+      if (isolated) return explicitBaseUrl!;
+      throw StateError(
+        'O APK piloto exige um endpoint de homologação isolado.',
+      );
+    }
+
     if (!isReleaseBuild && explicitBaseUrl != null) {
       return explicitBaseUrl;
     }

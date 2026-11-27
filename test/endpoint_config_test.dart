@@ -20,6 +20,33 @@ void main() {
       );
     });
 
+    test('piloto release aceita túnel ou HTTPS isolado e falha fechado', () {
+      String resolve(String url) => EndpointConfig.resolveBuildBaseUrl(
+        configuredBaseUrl: url,
+        isReleaseBuild: true,
+        pilotBuild: true,
+      );
+      expect(
+        resolve('http://127.0.0.1:45870/api/'),
+        EndpointConfig.pilotTunnelBaseUrl,
+      );
+      expect(
+        resolve('https://isolated.example.invalid/api/'),
+        'https://isolated.example.invalid',
+      );
+      for (final url in [
+        '',
+        'https://API.TATUZIN.COM.BR.',
+        'https://app.tatuzin.com.br',
+        'http://192.168.1.2:45870',
+        'http://127.0.0.1:4000',
+        'https://user@isolated.example.invalid',
+        'https://isolated.example.invalid?host=tatuzin.com.br',
+      ]) {
+        expect(() => resolve(url), throwsStateError, reason: url);
+      }
+    });
+
     test('usa a API oficial no fallback de debug', () {
       final baseUrl = EndpointConfig.resolveBuildBaseUrl(isReleaseBuild: false);
 
