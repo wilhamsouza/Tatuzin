@@ -7,8 +7,12 @@ import 'package:tatuzin/app/core/session/cached_session_storage.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const accessTokenKey = 'session.remote_access_token';
-  const refreshTokenKey = 'session.remote_refresh_token';
+  const previousAccessTokenKey = 'session.remote_access_token';
+  const previousRefreshTokenKey = 'session.remote_refresh_token';
+  const accessTokenKey =
+      '${EndpointConfig.pilotSessionPrefix}$previousAccessTokenKey';
+  const refreshTokenKey =
+      '${EndpointConfig.pilotSessionPrefix}$previousRefreshTokenKey';
 
   setUp(() {
     SharedPreferences.setMockInitialValues(const <String, Object>{});
@@ -23,7 +27,10 @@ void main() {
         'session.cached.client_instance_id': 'old-device',
       });
       final secure = _MemorySecureTokenStore(
-        values: {accessTokenKey: 'old-access', refreshTokenKey: 'old-refresh'},
+        values: {
+          previousAccessTokenKey: 'old-access',
+          previousRefreshTokenKey: 'old-refresh',
+        },
       );
       final storage = SecureAuthTokenStorage(secureTokenStore: secure);
       expect(await storage.readAccessToken(), isNull);
@@ -37,9 +44,25 @@ void main() {
         refreshToken: 'test-refresh',
       );
       expect(await storage.readAccessToken(), 'test-access');
-      expect(await secure.read(key: accessTokenKey), 'old-access');
+      expect(await secure.read(key: previousAccessTokenKey), 'old-access');
     },
-    skip: !EndpointConfig.isPilotBuild,
+    skip: !EndpointConfig.isPilotBuild || EndpointConfig.isOfficialPilotBuild,
+  );
+
+  test(
+    'piloto oficial lê os tokens do piloto oficial anterior',
+    () async {
+      final secure = _MemorySecureTokenStore(
+        values: {
+          previousAccessTokenKey: 'old-access',
+          previousRefreshTokenKey: 'old-refresh',
+        },
+      );
+      final storage = SecureAuthTokenStorage(secureTokenStore: secure);
+      expect(await storage.readAccessToken(), 'old-access');
+      expect(await storage.readRefreshToken(), 'old-refresh');
+    },
+    skip: !EndpointConfig.isOfficialPilotBuild,
   );
 
   test('saveTokens grava tokens no storage seguro e remove legado', () async {
