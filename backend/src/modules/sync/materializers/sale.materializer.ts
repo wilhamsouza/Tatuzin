@@ -1,3 +1,4 @@
+import { prepareSaleCredit } from './sale-credit';
 import { z } from "zod";
 import {
   domainIdentityFor,
@@ -111,6 +112,12 @@ export class SaleMaterializer {
       },
     });
     if (existing != null) {
+      if (input.payload.creditLedger !== undefined &&
+          (existing.creditUsedCents !== input.payload.creditUsedCents ||
+           existing.creditGeneratedCents !== input.payload.creditGeneratedCents ||
+           existing.customerId !== await this.resolveCustomerId(input))) {
+        return {outcome: 'conflict', code: 'SALE_CREDIT_IDENTITY_CONFLICT', message: 'Venda reapresentada diverge do haver original.'};
+      }
       if (note) {
         const prior = await input.tx.fiadoNote.findUnique({where: {companyId_saleId: {companyId: note.companyId, saleId: existing.id}}});
         if (!prior || prior.localUuid !== note.localUuid || prior.customerUuid !== note.customerUuid ||
@@ -190,6 +197,13 @@ export class SaleMaterializer {
       }
     }
     const cashSession = await this.findCashSession(input);
+    const creditUsed = nonNegativeInt(input.payload, ['creditUsedCents']) ?? 0;
+    const creditGenerated = nonNegativeInt(input.payload, ['creditGeneratedCents']) ?? 0;
+    const credit = input.payload.creditLedger === undefined ? {} : await prepareSaleCredit(input, {
+      customerId, saleType: this.paymentType(input), status: this.saleStatus(input), totalCents: totalAmountCents,
+      creditUsed, creditGenerated, cash: cashSession, paymentMethod: this.paymentMethod(input),
+    });
+    if (credit.result) return credit.result;
     const created = await input.tx.sale.create({
       data: {
         companyId: input.context.company.id,
@@ -197,8 +211,8 @@ export class SaleMaterializer {
         localUuid,
         customerId,
         sellerUserId: input.context.user.id,
-        creditUsedCents: nonNegativeInt(input.payload, ['creditUsedCents']) ?? 0,
-        creditGeneratedCents: nonNegativeInt(input.payload, ['creditGeneratedCents']) ?? 0,
+        creditUsedCents: creditUsed,
+        creditGeneratedCents: creditGenerated,
         receiptNumber,
         paymentType: this.paymentType(input),
         paymentMethod: this.paymentMethod(input),
@@ -211,6 +225,7 @@ export class SaleMaterializer {
       },
     });
 
+    await credit.apply?.(created.id, localUuid);
     if (note) {
       const {version, ...opening} = note;
       await input.tx.fiadoNote.create({data: {...opening, saleId: created.id,

@@ -85,7 +85,10 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
     final colorScheme = theme.colorScheme;
     const sectionPadding = EdgeInsets.fromLTRB(14, 14, 14, 14);
     final canManageDiscount = _canManageDiscount(session);
-    final availableCreditCents = _selectedClient?.creditBalanceCents ?? 0;
+    final availableCreditCents = _availableCredit(session);
+    final canGenerateCredit =
+        !session.isRemoteAuthenticated ||
+        _selectedClient?.centralCheckoutCreditCents != null;
     final appliedCreditCents =
         _saleType == SaleType.cash && _selectedClient != null
         ? _clampCreditUsage(
@@ -105,6 +108,7 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
             _paymentMethod == PaymentMethod.cash &&
             _selectedClient != null &&
             _leaveChangeAsCredit &&
+            canGenerateCredit &&
             immediateDueCents > 0 &&
             tenderedCents > immediateDueCents
         ? tenderedCents - immediateDueCents
@@ -417,6 +421,8 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                     children: [
                       _ClientSelector(
                         selectedClient: _selectedClient,
+                        creditCents: availableCreditCents,
+                        centralCredit: session.isRemoteAuthenticated,
                         isRequired: _saleType == SaleType.fiado,
                         isBusy: isSubmitting,
                         onPickClient: () async {
@@ -565,13 +571,16 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                           const SizedBox(height: 10),
                           SwitchListTile.adaptive(
                             contentPadding: EdgeInsets.zero,
-                            value: _leaveChangeAsCredit,
-                            onChanged: (value) =>
-                                setState(() => _leaveChangeAsCredit = value),
+                            value: _leaveChangeAsCredit && canGenerateCredit,
+                            onChanged: !canGenerateCredit
+                                ? null
+                                : (value) => setState(
+                                    () => _leaveChangeAsCredit = value,
+                                  ),
                             title: const Text('Deixar troco como haver'),
                             subtitle: Text(
                               changeLeftAsCreditCents > 0
-                                  ? 'Novo haver gerado: ${AppFormatters.currencyFromCents(changeLeftAsCreditCents)}'
+                                  ? 'Haver da venda: ${AppFormatters.currencyFromCents(changeLeftAsCreditCents)}'
                                   : 'Ative se o cliente quiser manter o troco como saldo.',
                             ),
                           ),
@@ -885,12 +894,20 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
     }
   }
 
+  int _availableCredit(AppSession session) => session.isRemoteAuthenticated
+      ? _selectedClient?.centralCheckoutCreditCents ?? 0
+      : _selectedClient?.creditBalanceCents ?? 0;
+
   Future<void> _finalizeSale(BuildContext context) async {
     final runtimeKey = ref.read(sessionRuntimeKeyProvider);
     final messenger = ScaffoldMessenger.of(context);
     final cartState = ref.read(cartProvider);
     final saleType = _saleType;
-    final availableCreditCents = _selectedClient?.creditBalanceCents ?? 0;
+    final session = ref.read(appSessionProvider);
+    final availableCreditCents = _availableCredit(session);
+    final canGenerateCredit =
+        !session.isRemoteAuthenticated ||
+        _selectedClient?.centralCheckoutCreditCents != null;
     final creditToUseCents =
         saleType == SaleType.cash && _selectedClient != null
         ? _clampCreditUsage(
@@ -910,6 +927,7 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
             _paymentMethod == PaymentMethod.cash &&
             _selectedClient != null &&
             _leaveChangeAsCredit &&
+            canGenerateCredit &&
             immediateDueCents > 0 &&
             tenderedCents > immediateDueCents
         ? tenderedCents - immediateDueCents
@@ -1887,6 +1905,8 @@ class _CheckoutEmptyState extends StatelessWidget {
 class _ClientSelector extends StatelessWidget {
   const _ClientSelector({
     required this.selectedClient,
+    required this.creditCents,
+    required this.centralCredit,
     required this.isRequired,
     required this.isBusy,
     required this.onPickClient,
@@ -1894,6 +1914,8 @@ class _ClientSelector extends StatelessWidget {
   });
 
   final Client? selectedClient;
+  final int creditCents;
+  final bool centralCredit;
   final bool isRequired;
   final bool isBusy;
   final VoidCallback onPickClient;
@@ -1920,7 +1942,11 @@ class _ClientSelector extends StatelessWidget {
                   AppFormatters.currencyFromCents(
                     selectedClient!.debtorBalanceCents,
                   ),
-                  'Haver ${AppFormatters.currencyFromCents(selectedClient!.creditBalanceCents)}',
+                  if (centralCredit &&
+                      selectedClient!.centralCheckoutCreditCents == null)
+                    'Haver central aguarda conferência'
+                  else
+                    'Haver ${AppFormatters.currencyFromCents(creditCents)}',
                 ].join(' - '),
         ),
         leading: AppStatusBadge(

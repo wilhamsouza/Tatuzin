@@ -1,3 +1,8 @@
+import 'package:tatuzin/app/core/sync/operational_sync_event.dart';
+import 'package:tatuzin/app/core/sync/sqlite_operational_sync_queue_repository.dart';
+import 'package:tatuzin/modules/clientes/data/central_checkout_credit.dart';
+import 'package:tatuzin/modules/clientes/data/sqlite_client_repository.dart';
+import 'package:tatuzin/modules/clientes/data/models/remote_customer_record.dart';
 import 'dart:convert';
 import 'package:tatuzin/app/core/errors/app_exceptions.dart';
 
@@ -56,6 +61,132 @@ void main() {
     where: 'id = ?',
     whereArgs: [sessionId],
   )).single;
+
+  test(
+    'checkout reserva haver local até o snapshot comprovar a identidade',
+    () async {
+      final customers = SqliteClientRepository(app);
+      Future<void> snapshot(
+        int cents,
+        int revision,
+        List<String> applied,
+      ) async {
+        await customers.upsertFromRemote(
+          RemoteCustomerRecord(
+            remoteId: 'cliente-central',
+            localUuid: 'cliente-central',
+            name: 'Cliente',
+            phone: null,
+            address: null,
+            notes: null,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            centralCreditCents: cents,
+            centralCreditRevision: revision,
+            centralCreditAppliedSales: applied,
+          ),
+        );
+      }
+
+      await snapshot(10000, 1, []);
+      final customer =
+          (await db.query(TableNames.clientes)).single['id'] as int;
+      expect(await CentralCheckoutCredit.available(db, customer), 10000);
+      await db.transaction((txn) async {
+        await txn.insert(TableNames.vendas, {
+          'uuid': 'venda-haver',
+          'cliente_id': customer,
+          'tipo_venda': 'vista',
+          'forma_pagamento': 'pix',
+          'status': 'ativa',
+          'valor_total_centavos': 7000,
+          'desconto_centavos': 0,
+          'acrescimo_centavos': 0,
+          'valor_final_centavos': 7000,
+          'haver_utilizado_centavos': 7000,
+          'numero_cupom': 'HAVER-1',
+          'data_venda': now.toIso8601String(),
+        });
+        expect(
+          await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+            txn,
+            event: OperationalSyncEvent(
+              eventId: 'venda-haver',
+              feature: 'pdv',
+              entity: 'sale',
+              operation: 'create',
+              entityLocalId: 'venda-haver',
+              occurredAt: now,
+              payload: {
+                'creditLedger': {'version': 1},
+              },
+            ),
+          ),
+          true,
+        );
+      });
+      expect(await CentralCheckoutCredit.available(db, customer), 3000);
+      await app.close();
+      final reopened = await app.database;
+      await snapshot(3000, 2, ['venda-haver']);
+      // An acknowledgement can be lost while the server snapshot already contains the debit.
+      expect(await CentralCheckoutCredit.available(reopened, customer), 3000);
+      await snapshot(10000, 1, []);
+      expect(await CentralCheckoutCredit.available(reopened, customer), 3000);
+      expect(
+        (await reopened.query(TableNames.clientes)).single['credit_balance'],
+        0,
+      );
+    },
+  );
+
+  test(
+    'despesa V3 e evento sobrevivem juntos à reabertura do SQLite',
+    () async {
+      final uuid = (await balance())['uuid'] as String;
+      await CashWorkspaceStore.write(db, 'cash.owner:$uuid', {
+        'version': 3,
+        'employeeId': 'owner',
+        'joined': true,
+      });
+      await CashWorkspaceStore.write(db, 'cash.employee.context', {
+        'version': 3,
+        'employeeId': 'owner',
+      });
+      await db.transaction(
+        (txn) => CashDatabaseSupport.insertMovement(
+          txn,
+          sessionId: sessionId,
+          type: CashMovementType.sangria,
+          timestamp: now,
+          amountCents: -700,
+          referenceType: 'custo',
+          referenceId: 1,
+          paymentMethod: PaymentMethod.pix,
+          expenseOrigin: {'version': 1, 'kind': 'cost', 'costUuid': 'cost-1'},
+        ),
+      );
+      await app.close();
+      final reopened = await app.database;
+      final event = (await reopened.query(
+        TableNames.operationalSyncEvents,
+        where: "entity='cashExpensePayment'",
+      )).single;
+      final movement = (await reopened.query(
+        TableNames.caixaMovimentos,
+      )).single;
+      expect(event['event_id'], movement['uuid']);
+      expect(event['status'], 'pending');
+      expect(
+        jsonDecode(
+          event['payload_json'] as String,
+        )['expenseOrigin']['costUuid'],
+        'cost-1',
+      );
+    },
+  );
 
   test(
     'estornos concorrentes de haver preservam o original e compensam uma vez',

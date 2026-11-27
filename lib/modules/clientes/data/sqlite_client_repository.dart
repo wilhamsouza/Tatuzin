@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'central_checkout_credit.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/app_context/record_identity.dart';
@@ -291,7 +294,27 @@ class SqliteClientRepository implements ClientRepository {
         localId = (existing?['id'] as int?) ?? -1;
       }
 
+      final creditValues = {
+        if (remote.centralCreditCents != null &&
+            remote.centralCreditRevision != null &&
+            remote.centralCreditRevision! >=
+                (existing?['central_credit_revision'] as int? ?? -1)) ...{
+          'central_credit_cents': remote.centralCreditCents,
+          'central_credit_revision': remote.centralCreditRevision,
+          'central_credit_applied_sales': jsonEncode(
+            remote.centralCreditAppliedSales,
+          ),
+        },
+      };
       if (existing != null) {
+        if (creditValues.isNotEmpty) {
+          await txn.update(
+            TableNames.clientes,
+            creditValues,
+            where: 'id = ?',
+            whereArgs: [existing['id']],
+          );
+        }
         final localUpdatedAt = DateTime.parse(
           existing['atualizado_em'] as String,
         );
@@ -343,6 +366,7 @@ class SqliteClientRepository implements ClientRepository {
         createdAt = remote.createdAt;
         localId = await txn.insert(TableNames.clientes, {
           'uuid': localUuid,
+          ...creditValues,
           'nome': remote.name,
           'telefone': remote.phone,
           'endereco': remote.address,
@@ -483,6 +507,7 @@ class SqliteClientRepository implements ClientRepository {
     final buffer = StringBuffer('''
       SELECT
         c.*,
+        ${CentralCheckoutCredit.availableCentsSql} AS available_central_credit,
         sync.remote_id AS sync_remote_id,
         sync.sync_status AS sync_status,
         sync.last_synced_at AS sync_last_synced_at
@@ -546,6 +571,7 @@ class SqliteClientRepository implements ClientRepository {
       notes: row['observacao'] as String?,
       debtorBalanceCents: row['saldo_devedor_centavos'] as int,
       creditBalanceCents: row['credit_balance'] as int? ?? 0,
+      centralCheckoutCreditCents: row['available_central_credit'] as int?,
       isActive: (row['ativo'] as int? ?? 1) == 1,
       createdAt: DateTime.parse(row['criado_em'] as String),
       updatedAt: DateTime.parse(row['atualizado_em'] as String),

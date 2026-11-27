@@ -1,3 +1,8 @@
+import 'package:tatuzin/modules/clientes/data/central_checkout_credit.dart';
+import 'package:tatuzin/modules/vendas/data/sqlite_sale_repository.dart';
+import 'package:tatuzin/modules/vendas/domain/entities/checkout_input.dart';
+
+import 'support/sale_inventory_test_support.dart' show buildSimpleCartItem;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -66,13 +71,25 @@ class _Transport extends http.BaseClient {
 }
 
 class _Device {
-  _Device(this.app, this.runner, this.transport, this.fiado, this.id);
+  _Device(
+    this.app,
+    this.runner,
+    this.transport,
+    this.fiado,
+    this.id,
+    this.context,
+  );
+  final AppOperationalContext context;
   final AppDatabase app;
   final OperationalSyncRunner runner;
   final _Transport transport;
   final SqliteFiadoRepository fiado;
   final int id;
-  static Future<_Device> start(String base, Map<String, dynamic> actor) async {
+  static Future<_Device> start(
+    String base,
+    Map<String, dynamic> actor, {
+    bool requireNote = true,
+  }) async {
     final key = 'fiado-race-${actor['client']}';
     final app = AppDatabase.forIsolationKey(key);
     addTearDown(() async {
@@ -149,13 +166,16 @@ class _Device {
       isTrue,
       reason: start.lastPullError ?? start.lastSnapshotError,
     );
-    final row = (await (await app.database).query(TableNames.fiado)).single;
+    final row = requireNote
+        ? (await (await app.database).query(TableNames.fiado)).single
+        : null;
     return _Device(
       app,
       runner,
       transport,
       SqliteFiadoRepository(app, context),
-      row['id'] as int,
+      row?['id'] as int? ?? 0,
+      context,
     );
   }
 }
@@ -165,6 +185,71 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
   final raw = Platform.environment['TATUZIN_FIADO_TEST_FIXTURE'];
+  final ledger =
+      raw != null && (jsonDecode(raw) as Map)['ledgerCheckout'] == true;
+  test(
+    'dois checkouts reais offline reservam haver e o servidor aceita um único débito',
+    () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final fixture = jsonDecode(raw!) as Map<String, dynamic>;
+      final devices = <_Device>[];
+      for (final actor
+          in (fixture['devices'] as List).cast<Map<String, dynamic>>()) {
+        devices.add(
+          await _Device.start(
+            fixture['base'] as String,
+            actor,
+            requireNote: false,
+          ),
+        );
+      }
+      for (final device in devices) {
+        final db = await device.app.database;
+        final customer =
+            (await db.query(TableNames.clientes)).single['id'] as int;
+        final product =
+            (await db.query(TableNames.produtos)).single['id'] as int;
+        expect(await CentralCheckoutCredit.available(db, customer), 10000);
+        device.transport.offline = true;
+        await SqliteSaleRepository(device.app, device.context).completeCashSale(
+          input: CheckoutInput(
+            items: [
+              buildSimpleCartItem(
+                productId: product,
+                productName: 'Produto com haver',
+                quantityMil: 1000,
+                availableStockMil: 10000,
+                unitPriceCents: 7000,
+              ),
+            ],
+            saleType: SaleType.cash,
+            paymentMethod: PaymentMethod.pix,
+            clientId: customer,
+            customerCreditUsedCents: 7000,
+          ),
+        );
+        expect(await CentralCheckoutCredit.available(db, customer), 3000);
+        device.transport.offline = false;
+      }
+      final results = await Future.wait(
+        devices.map((d) => d.runner.run(retryOnly: false)),
+      );
+      expect(
+        results.fold<int>(0, (count, result) => count + result.conflictCount),
+        greaterThanOrEqualTo(1),
+      );
+      for (final device in devices) {
+        await device.runner.run(retryOnly: false, ignoreRetryBackoff: true);
+        final db = await device.app.database;
+        final customer =
+            (await db.query(TableNames.clientes)).single['id'] as int;
+        expect(await CentralCheckoutCredit.available(db, customer), 3000);
+      }
+    },
+    skip: !ledger,
+  );
   test(
     'duas filas offline convergem pelo sincronizador operacional',
     () async {
@@ -431,6 +516,6 @@ void main() {
         }
       }
     },
-    skip: raw == null ? 'Requires disposable PostgreSQL and HTTP API' : false,
+    skip: raw == null || ledger,
   );
 }

@@ -852,7 +852,8 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         return;
       }
 
-      if (purchase.finalAmountCents == remote.finalAmountCents && remote.payments.isNotEmpty) {
+      if (purchase.finalAmountCents == remote.finalAmountCents &&
+          remote.payments.isNotEmpty) {
         final locals = await txn.rawQuery(
           'SELECT p.*, e.status AS upload_status FROM ${TableNames.compraPagamentos} p '
           'LEFT JOIN ${TableNames.caixaMovimentos} m ON m.id=p.caixa_movimento_id '
@@ -864,27 +865,53 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         final confirmed = <String>{};
         for (final payment in remote.payments) {
           final local = byUuid[payment.localUuid];
-          if (local != null && (local['valor_centavos'] != payment.amountCents ||
-              local['forma_pagamento'] != payment.paymentMethod.dbValue)) return;
+          if (local != null &&
+              (local['valor_centavos'] != payment.amountCents ||
+                  local['forma_pagamento'] != payment.paymentMethod.dbValue)) {
+            return;
+          }
           confirmed.add(payment.localUuid);
         }
-        for (final payment in remote.payments.where((entry) => !byUuid.containsKey(entry.localUuid))) {
+        for (final payment in remote.payments.where(
+          (entry) => !byUuid.containsKey(entry.localUuid),
+        )) {
           await txn.insert(TableNames.compraPagamentos, {
-            'uuid': payment.localUuid, 'compra_id': purchase.localId, 'valor_centavos': payment.amountCents,
-            'forma_pagamento': payment.paymentMethod.dbValue, 'data_hora': payment.paidAt.toIso8601String(),
-            'observacao': _cleanNullable(payment.notes), 'caixa_movimento_id': null,
+            'uuid': payment.localUuid,
+            'compra_id': purchase.localId,
+            'valor_centavos': payment.amountCents,
+            'forma_pagamento': payment.paymentMethod.dbValue,
+            'data_hora': payment.paidAt.toIso8601String(),
+            'observacao': _cleanNullable(payment.notes),
+            'caixa_movimento_id': null,
           });
         }
-        final awaiting = locals.where((row) => !confirmed.contains(row['uuid']) &&
-            !['conflict','rejected'].contains(row['upload_status']))
+        final awaiting = locals
+            .where(
+              (row) =>
+                  !confirmed.contains(row['uuid']) &&
+                  !['conflict', 'rejected'].contains(row['upload_status']),
+            )
             .fold<int>(0, (sum, row) => sum + (row['valor_centavos'] as int));
-        final paid = (remote.paidAmountCents + awaiting).clamp(0, remote.finalAmountCents);
-        await txn.update(TableNames.compras, {
-          'valor_pago_centavos': paid, 'valor_pendente_centavos': remote.finalAmountCents - paid,
-          'status': awaiting == 0 ? remote.status.dbValue : PurchasePreparationSupport.resolveStatus(
-            finalAmountCents: remote.finalAmountCents, paidAmountCents: paid, dueDate: remote.dueDate,
-          ).dbValue,
-        }, where: 'id=?', whereArgs: [purchase.localId]);
+        final paid = (remote.paidAmountCents + awaiting).clamp(
+          0,
+          remote.finalAmountCents,
+        );
+        await txn.update(
+          TableNames.compras,
+          {
+            'valor_pago_centavos': paid,
+            'valor_pendente_centavos': remote.finalAmountCents - paid,
+            'status': awaiting == 0
+                ? remote.status.dbValue
+                : PurchasePreparationSupport.resolveStatus(
+                    finalAmountCents: remote.finalAmountCents,
+                    paidAmountCents: paid,
+                    dueDate: remote.dueDate,
+                  ).dbValue,
+          },
+          where: 'id=?',
+          whereArgs: [purchase.localId],
+        );
       }
       await _syncStateSupport.markSynced(
         txn,

@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 
+import '../../clientes/data/central_checkout_credit.dart';
 import '../../../app/core/app_context/app_operational_context.dart';
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
@@ -189,6 +190,7 @@ class SqliteSaleRepository implements SaleRepository {
         throw const ValidationException('Esta venda ja foi cancelada.');
       }
 
+      await _requireLocalCancellationContract(txn, saleRow['uuid'] as String);
       final soldItems = await txn.query(
         TableNames.itensVenda,
         where: 'venda_id = ?',
@@ -443,6 +445,27 @@ class SqliteSaleRepository implements SaleRepository {
     });
   }
 
+  Future<void> _requireLocalCancellationContract(
+    DatabaseExecutor db,
+    String saleUuid,
+  ) async {
+    if (!_operationalContext.hasRemoteSession) return;
+    final rows = await db.rawQuery(
+      'SELECT e.event_id FROM ${TableNames.operationalSyncEvents} e '
+      "WHERE e.entity='sale' AND e.entity_local_id=? AND ("
+      "json_extract(e.payload_json, '\$.creditLedger.version')=1 OR "
+      "EXISTS (SELECT 1 FROM ${TableNames.configuracoes} c WHERE "
+      "c.chave='cash.owner:' || json_extract(e.payload_json, '\$.cashSessionUuid') "
+      "AND json_extract(c.valor_json, '\$.version')=3))",
+      [saleUuid],
+    );
+    if (rows.isNotEmpty) {
+      throw const ValidationException(
+        'Conclua o cancelamento no painel do proprietário com a conferência da devolução e do estoque.',
+      );
+    }
+  }
+
   Future<CompletedSale> _completeSale(
     DatabaseExecutor txn, {
     required CheckoutInput input,
@@ -468,6 +491,20 @@ class SqliteSaleRepository implements SaleRepository {
 
     if (input.clientId != null) {
       await SaleValidationSupport.ensureClientExists(txn, input.clientId!);
+    }
+    final usesCentralCredit =
+        _operationalContext.currentRemoteCompanyId != null &&
+        (creditUsedCents > 0 || creditGeneratedCents > 0);
+    if (usesCentralCredit) {
+      final available = await CentralCheckoutCredit.available(
+        txn,
+        input.clientId!,
+      );
+      if (available == null || available < creditUsedCents) {
+        throw const ValidationException(
+          'Confira o haver central disponível antes de finalizar a venda.',
+        );
+      }
     }
 
     if (input.operationalOrderId != null) {
@@ -547,7 +584,7 @@ class SqliteSaleRepository implements SaleRepository {
     int? paymentMovementSessionId;
     String? paymentMovementSessionUuid;
     if (saleType == SaleType.cash) {
-      if (creditUsedCents > 0) {
+      if (creditUsedCents > 0 && !usesCentralCredit) {
         await CustomerCreditDatabaseSupport.applyCreditToSale(
           txn,
           customerId: input.clientId!,
@@ -581,7 +618,7 @@ class SqliteSaleRepository implements SaleRepository {
         paymentMovementSessionUuid = cashMovement.sessionUuid;
       }
 
-      if (creditGeneratedCents > 0) {
+      if (creditGeneratedCents > 0 && !usesCentralCredit) {
         await CustomerCreditDatabaseSupport.createCreditFromOverpayment(
           txn,
           customerId: input.clientId!,
@@ -781,6 +818,15 @@ class SqliteSaleRepository implements SaleRepository {
           'creditUsedCents': input.customerCreditUsedCents,
           'creditGeneratedCents': input.changeLeftAsCreditCents,
           'immediateReceivedCents': input.immediateReceivedCents,
+          if (_operationalContext.currentRemoteCompanyId != null &&
+              (input.customerCreditUsedCents > 0 ||
+                  input.changeLeftAsCreditCents > 0))
+            'creditLedger': {
+              'version': 1,
+              'generationAuthorized': input.changeLeftAsCreditCents > 0,
+              if (paymentMovementUuid != null)
+                'paymentUuid': paymentMovementUuid,
+            },
           'soldAt': occurredAt.toIso8601String(),
           'notes': SaleValidationSupport.cleanNullable(input.notes),
         },
@@ -908,6 +954,10 @@ class SqliteSaleRepository implements SaleRepository {
           payload: <String, dynamic>{
             'saleLocalId': saleId,
             'saleUuid': saleUuid,
+            if (_operationalContext.currentRemoteCompanyId != null &&
+                (input.customerCreditUsedCents > 0 ||
+                    input.changeLeftAsCreditCents > 0))
+              'requiresAcceptedSale': true,
             'productId': productIdentity.productRemoteId,
             'productServerId': productIdentity.productRemoteId,
             'productLocalId': change.productId,

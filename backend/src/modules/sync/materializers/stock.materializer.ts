@@ -218,6 +218,10 @@ export class StockMaterializer {
     }
 
     const sale = await this.saleMaterializer.findSale(input);
+    if (!sale && input.payload.requiresAcceptedSale === true) {
+      return {outcome: 'deferred', code: 'SALE_STOCK_DEPENDENCY_PENDING',
+        message: 'A baixa aguarda a venda com haver ser materializada.'};
+    }
     if (sale) {
       await input.tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${input.context.company.id} AND id = ${sale.id} FOR UPDATE`;
       const current = await input.tx.sale.findUniqueOrThrow({where: {id: sale.id}, select: {status: true}});

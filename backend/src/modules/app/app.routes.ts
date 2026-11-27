@@ -1,3 +1,4 @@
+import { CustomerCreditLedgerService } from '../customers/customer-credit-ledger.service';
 import { LegacyCashRecoveryService, legacyCashReviewSchema } from '../cash/legacy-cash-recovery.service';
 import { FinancialAdjustmentsService, financialAdjustmentSchema } from '../cash/financial-adjustments.service';
 import { ManagedSaleCancellationService, managedSaleCancellationSchema } from '../sales/managed-sale-cancellation.service';
@@ -131,6 +132,20 @@ const fiadoReversals = new FiadoReversalService();
 const managedSaleCancellation = new ManagedSaleCancellationService();
 const financialAdjustments = new FinancialAdjustmentsService();
 const legacyCashRecovery = new LegacyCashRecoveryService();
+const centralCredit = new CustomerCreditLedgerService();
+const creditOpeningSchema = z.object({
+  operationId: z.string().uuid(), openingBalanceCents: z.number().int().min(0).max(2147483647),
+  reason: z.string().trim().min(8).max(280), evidenceReference: z.string().trim().min(1).max(180),
+}).strict();
+
+appRouter.post('/customers/:uuid/central-credit/open', requireAppContext, validateBody(creditOpeningSchema),
+  asyncHandler(async (request, response) => {
+    const body = creditOpeningSchema.parse(request.body);
+    response.json(await centralCredit.initialize(request.appContext!, {
+      customerLocalUuid: cashBusinessId(request.params.uuid), operationId: body.operationId,
+      openingBalanceCents: body.openingBalanceCents, reason: `${body.reason} (evidência ${body.evidenceReference})`,
+    }));
+  }));
 
 appRouter.post('/cash/legacy-sessions/:uuid/review', requireAppContext, validateBody(legacyCashReviewSchema),
   asyncHandler(async (request, response) => {

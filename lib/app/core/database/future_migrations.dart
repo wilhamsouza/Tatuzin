@@ -10,6 +10,7 @@ const List<MigrationStep> futureMigrationSteps = <MigrationStep>[
   MigrationStep(version: 41, up: _createVersion41Schema),
   MigrationStep(version: 42, up: _createVersion42Schema),
   MigrationStep(version: 43, up: _createVersion43Schema),
+  MigrationStep(version: 44, up: _createVersion44Schema),
 ];
 
 Future<void> _createVersion38Schema(DatabaseExecutor db) async {
@@ -172,5 +173,17 @@ Future<void> _createVersion43Schema(DatabaseExecutor db) async {
   );
   await db.execute(
     'CREATE UNIQUE INDEX idx_fiado_reversed_payment ON ${TableNames.fiadoLancamentos}(reverses_payment_uuid)',
+  );
+}
+
+Future<void> _createVersion44Schema(DatabaseExecutor db) async {
+  await db.execute(
+    'ALTER TABLE ${TableNames.clientes} ADD COLUMN central_credit_cents INTEGER',
+  );
+  await db.execute(
+    'ALTER TABLE ${TableNames.clientes} ADD COLUMN central_credit_revision INTEGER',
+  );
+  await db.execute(
+    "ALTER TABLE ${TableNames.clientes} ADD COLUMN central_credit_applied_sales TEXT NOT NULL DEFAULT '[]'",
   );
 }

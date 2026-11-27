@@ -506,6 +506,85 @@ test('pagamento de compra vincula a saída comprovada em sua empresa uma vez', a
   assert.equal((await call(f.operator, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 0);
 });
 
+test('haver no checkout protege concorrência e reverte a utilização no cancelamento', async () => {
+  const owner = await withSession(await actor());
+  const first = await withSession(await actor(owner.companyId, 'CASHIER'));
+  const second = await withSession(await actor(owner.companyId, 'CASHIER'));
+  const companyId = owner.companyId;
+  const customer = await prisma.customer.create({data: {companyId, localUuid: randomUUID(), name: 'Cliente com haver'}});
+  const account = await prisma.customerCreditAccount.create({data: {
+    companyId, customerLocalUuid: customer.localUuid, state: 'ACTIVE', initializedAt: new Date(), revision: 1, balanceCents: 10000,
+  }});
+  await prisma.customerCreditEntry.create({data: {companyId, accountId: account.id, operationId: randomUUID(),
+    kind: 'OPENING', accountRevision: 1, balanceBeforeCents: 0, balanceAfterCents: 10000,
+    deltaCents: 10000, actorUserId: owner.userId, deviceId: owner.client}});
+  const now = new Date().toISOString();
+  const sale = (number: string) => {
+    const uuid = randomUUID();
+    return {eventId: randomUUID(), feature: 'pdv', entity: 'sale', operation: 'create',
+      entityLocalId: uuid, occurredAt: now, payload: {uuid, saleType:'vista', paymentMethod:'pix', customerUuid:customer.localUuid,
+        receiptNumber: number, soldAt: now, finalCents: 7000, creditUsedCents: 7000, creditGeneratedCents: 0,
+        immediateReceivedCents: 0, creditLedger:{version:1, generationAuthorized:false}}};
+  };
+  const events = [sale('C-1'), sale('C-2')];
+  const push = (who: Actor, event: Record<string, unknown>) =>
+    call(who, 'POST', '/sync/push', {protocolVersion: 2, events: [event]}, 202);
+  const results = await Promise.all([push(first, events[0]), push(second, events[1])]);
+  const index = results.findIndex(result => result.accepted.length === 1);
+  assert.ok(index >= 0);
+  assert.equal(results[1-index].conflicts[0].code, 'SALE_CREDIT_BALANCE_UNAVAILABLE');
+  assert.equal((await push(index === 0 ? first : second, events[index])).duplicates.length, 1);
+  const balance = async () => (await prisma.customerCreditAccount.findUniqueOrThrow({where: {id:account.id}})).balanceCents;
+  assert.equal(await balance(), 3000);
+  const snapshot = await call(owner, 'GET', '/app/snapshot?features=customers');
+  const projected = (snapshot.features.customers?.items ?? snapshot.features.find((item: any) => item.feature === 'customers').items)[0];
+  assert.equal(projected.centralCredit.balanceCents, 3000);
+  assert.deepEqual(projected.centralCredit.appliedSaleUuids, [events[index].entityLocalId]);
+  const cancellation = {disposition:{kind:'NO_STOCK_RETURN', evidenceReference:'venda-sem-baixa'},
+    refund:{requestId:randomUUID(),reason:'Cancelamento com devolução somente de haver',refundConfirmed:false}};
+  const path = `/app/cash/sales/${events[index].entityLocalId}/cancel`;
+  const result = await call(owner, 'POST', path, cancellation);
+  assert.equal(result.status, 'canceled');
+  assert.deepEqual(await call(owner, 'POST', path, cancellation), result);
+  assert.equal(await balance(), 10000);
+
+  const workspace = await call(first, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
+  const generated = sale('C-3');
+  Object.assign(generated.payload, {creditUsedCents: 0, creditGeneratedCents: 1200,
+    immediateReceivedCents: 8200, paymentMethod: 'dinheiro', cashSessionUuid: workspace.session.uuid, cashWorkspaceVersion: 3,
+    creditLedger: {version: 1, generationAuthorized: true, paymentUuid: randomUUID()}});
+  assert.equal((await push(first, generated)).accepted.length, 1);
+  assert.equal((await push(first, generated)).duplicates.length, 1);
+  assert.equal(await balance(), 11200);
+  assert.equal((await call(first, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 8200);
+});
+
+test('dois SQLite de checkout offline consomem haver contra o mesmo PostgreSQL', {
+  skip: process.env.TATUZIN_RUN_CROSS_STACK !== 'true', timeout: 180_000,
+}, async () => {
+  const owner = await withSession(await actor());
+  const companyId = owner.companyId;
+  const a = await withSession(await actor(companyId, 'CASHIER'));
+  const b = await withSession(await actor(companyId, 'CASHIER'));
+  const workspace = (who: Actor) => call(who, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
+  const customer = await prisma.customer.create({data: {companyId, localUuid: randomUUID(), name: 'Cliente offline'}});
+  await call(owner, 'POST', `/app/customers/${customer.localUuid}/central-credit/open`, {
+    operationId: randomUUID(), openingBalanceCents: 10000, reason: 'Haver de abertura comprovado', evidenceReference: 'extrato inicial',
+  });
+  const product = await prisma.product.create({data: {companyId, localUuid: randomUUID(), name: 'Produto com haver',
+    salePriceCents: 7000, stockMil: 10000}});
+  const openedA = await workspace(a), openedB = await workspace(b);
+  assert.ok(process.env.FLUTTER_BIN);
+  await runFlutterFixture(process.env.FLUTTER_BIN, 'test/fiado_concurrent_sync_test.dart', {
+    base, ledgerCheckout: true, devices: [{...a, workspace: openedA}, {...b, workspace: openedB}],
+  });
+  assert.equal(await prisma.sale.count({where: {companyId, creditUsedCents: 7000}}), 1);
+  assert.equal(await prisma.customerCreditEntry.count({where: {companyId, kind: 'SALE_CONSUMPTION'}}), 1);
+  const account = await prisma.customerCreditAccount.findFirstOrThrow({where: {companyId}});
+  assert.equal(account.balanceCents, 3000);
+  assert.equal((await prisma.product.findUniqueOrThrow({where: {id: product.id}})).stockMil, 9000);
+});
+
 test('ajustes de caixa, dívida e haver usam trilhas e permissões distintas', async () => {
   const f = await financialFixture();
   const path = '/app/cash/financial-adjustments';

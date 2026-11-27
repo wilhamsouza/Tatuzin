@@ -12,10 +12,14 @@ class RemoteCustomerRecord {
     required this.createdAt,
     required this.updatedAt,
     required this.deletedAt,
+    this.centralCreditCents,
+    this.centralCreditRevision,
+    this.centralCreditAppliedSales = const [],
   });
 
   factory RemoteCustomerRecord.fromJson(Map<String, dynamic> json) {
     final remoteId = json['id'] as String;
+    final credit = json['centralCredit'] as Map?;
     return RemoteCustomerRecord(
       remoteId: remoteId,
       localUuid: (json['localUuid'] as String?)?.trim().isNotEmpty == true
@@ -23,6 +27,12 @@ class RemoteCustomerRecord {
           : remoteId,
       name: json['name'] as String,
       phone: json['phone'] as String?,
+      centralCreditCents: credit?['balanceCents'] as int?,
+      centralCreditRevision: credit?['revision'] as int?,
+      centralCreditAppliedSales:
+          (credit?['appliedSaleUuids'] as List? ?? const [])
+              .whereType<String>()
+              .toList(),
       address: json['address'] as String?,
       notes: json['notes'] as String?,
       isActive: (json['isActive'] as bool?) ?? true,
@@ -59,6 +69,9 @@ class RemoteCustomerRecord {
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? deletedAt;
+  final int? centralCreditCents;
+  final int? centralCreditRevision;
+  final List<String> centralCreditAppliedSales;
 
   RemoteCustomerRecord copyWithInactive() {
     final now = DateTime.now();

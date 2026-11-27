@@ -129,6 +129,9 @@ export class AppSnapshotService {
         return this.buildModelSnapshot(feature, () =>
           prisma.customer.findMany({
             where: { companyId: context.company.id },
+            include: {creditAccount: {include: {entries: {
+              where: {kind: 'SALE_CONSUMPTION'}, select: {operationId: true},
+            }}}},
             orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
           }),
           (customer) => ({
@@ -137,6 +140,12 @@ export class AppSnapshotService {
             localUuid: customer.localUuid,
             name: customer.name,
             phone: customer.phone,
+            ...(customer.creditAccount?.state === 'ACTIVE' && customer.creditAccount.initializedAt ? {centralCredit: {
+              balanceCents: customer.creditAccount.balanceCents, revision: customer.creditAccount.revision,
+              appliedSaleUuids: customer.creditAccount.entries
+                .map(entry => /^sale-credit:(.+):consume$/.exec(entry.operationId)?.[1])
+                .filter((uuid): uuid is string => uuid !== undefined),
+            }} : {}),
             address: customer.address,
             notes: customer.notes,
             isActive: customer.isActive,
