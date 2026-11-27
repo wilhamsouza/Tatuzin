@@ -269,7 +269,8 @@ test('conflito aparece no caixa, bloqueia fechamento normal e autoriza fechament
   const after = (await call(f.operator, 'GET', '/app/cash/workspace')).session;
   assert.equal(after.status, 'CLOSED_WITH_PENDING_RECONCILIATION');
   assert.deepEqual(after.closingDetails, closed.closingDetails);
-  assert.equal(after.financialConflicts.length, 1);
+  assert.deepEqual(after.financialConflicts.map((entry: {code: string}) => entry.code).sort(),
+    ['CASH_WORKSPACE_CLOSED', 'REFUND_RECONCILIATION_REQUIRED']);
   assert.equal(await prisma.cashEvent.count({where: {companyId: f.companyId}}), 1);
   assert.equal(await prisma.customerCreditEntry.count({where: {companyId: f.companyId}}), 0);
 });
@@ -351,6 +352,15 @@ test('cancelamento pago mantém a venda e separa devolução e estoque comprovad
   assert.equal((await call(owner, 'POST', path, payload)).status, 'PENDING');
   const pending = await call(owner, 'GET', previewPath);
   assert.equal(pending.request.requestId, payload.refund.requestId);
+  const workspace = (await call(cashier, 'GET', '/app/cash/workspace')).session;
+  assert.equal(workspace.financialConflicts[0].code, 'REFUND_RECONCILIATION_REQUIRED');
+  const closing = `/app/cash/sessions/${cash.session.uuid}/closure-requests`;
+  const closureId = randomUUID();
+  const closure = (await call(cashier, 'POST', closing, {requestId: closureId,
+    expectedRevision: workspace.revision, countedBalanceCents: workspace.expectedBalanceCents,
+    localExpectedBalanceCents: workspace.expectedBalanceCents})).session.closureRequest;
+  const ack = {generation: closure.generation, revision: closure.revision, drained: true};
+  await call(cashier, 'POST', `${closing}/${closureId}/ack`, ack, 409);
   assert.equal((await call(owner, 'POST', path, {...payload, refund: {...payload.refund,
     refundConfirmed: true, refundMethod: 'dinheiro', refundReference: 'recibo', refundedAmountCents: 4500}})).pendingReason,
   'REFUND_OPEN_CASH_REQUIRED');
@@ -366,6 +376,9 @@ test('cancelamento pago mantém a venda e separa devolução e estoque comprovad
   const events = await prisma.financialEvent.findMany({where: {companyId, saleId: sale.id}});
   assert.deepEqual(events.map(event => event.eventType).sort(), ['financial_refund_pending', 'sale_cancellation', 'sale_payment', 'sale_refund']);
   assert.equal(await prisma.cashEvent.count({where: {companyId, eventType: 'sale_refund'}}), 0);
+  const closed = await call(cashier, 'POST', `${closing}/${closureId}/ack`, ack);
+  assert.equal(closed.session.status, 'CLOSED');
+  assert.deepEqual(closed.session.financialConflicts, []);
   assert.equal((await prisma.product.findUniqueOrThrow({where: {id: product.id}})).stockMil, 4000);
   assert.equal(await prisma.inventoryMovement.count({where: {companyId, productId: product.id, type: 'SALE_RETURN'}}), 1);
 });
@@ -561,14 +574,26 @@ test('haver no checkout protege concorrência e reverte a utilização no cancel
   assert.equal(await balance(), 10000);
 
   const workspace = await call(first, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 0});
+  const closePath = `/app/cash/sessions/${workspace.session.uuid}/closure-requests`;
+  const closureId = randomUUID();
+  const pendingClosure = (await call(first, 'POST', closePath, {requestId: closureId,
+    expectedRevision: workspace.session.revision, countedBalanceCents: 0, localExpectedBalanceCents: 0})).session.closureRequest;
   const generated = sale('C-3');
-  Object.assign(generated.payload, {creditUsedCents: 0, creditGeneratedCents: 1200,
+  generated.occurredAt = new Date().toISOString();
+  Object.assign(generated.payload, {soldAt: generated.occurredAt, creditUsedCents: 0, creditGeneratedCents: 1200,
     immediateReceivedCents: 8200, paymentMethod: 'dinheiro', cashSessionUuid: workspace.session.uuid, cashWorkspaceVersion: 3,
     creditLedger: {version: 1, generationAuthorized: true, paymentUuid: randomUUID()}});
   assert.equal((await push(first, generated)).accepted.length, 1);
   assert.equal((await push(first, generated)).duplicates.length, 1);
+  const changedIdentity = {...generated, eventId: randomUUID(), payload: {...generated.payload,
+    creditLedger:{version:1, generationAuthorized:true, paymentUuid:randomUUID()}}};
+  assert.equal((await push(first, changedIdentity)).conflicts[0].code, 'SALE_CREDIT_IDENTITY_CONFLICT');
   assert.equal(await balance(), 11200);
-  assert.equal((await call(first, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 8200);
+  const changed = (await call(first, 'GET', '/app/cash/workspace')).session;
+  assert.equal(changed.expectedBalanceCents, 8200);
+  assert.equal(changed.status, 'REVIEW_REQUIRED');
+  await call(first, 'POST', `${closePath}/${closureId}/ack`, {generation: pendingClosure.generation,
+    revision: pendingClosure.revision, drained: true}, 409);
 });
 
 test('dois SQLite de checkout offline consomem haver contra o mesmo PostgreSQL', {
@@ -641,6 +666,35 @@ test('recuperação e fechamento excepcional de caixa legado preservam a autoria
   assert.equal(updated.expectedBalanceCents,215);
   assert.equal(updated.closingBalanceCents,null);
   await call(f.owner,'POST',path,{...input,requestId:randomUUID()},409);
+  const event = {eventId:randomUUID(), feature:'pdv', entity:'cashSession', operation:'update',
+    entityLocalId:session.localUuid, occurredAt:f.now, payload:{uuid:session.localUuid, status:'closed',
+      closingBalanceCents:9999, closedAt:f.now}};
+  assert.equal((await f.push(event)).conflicts[0].code, 'CASH_SESSION_CLOSURE_IMMUTABLE');
+  assert.equal((await prisma.cashSession.findUniqueOrThrow({where:{id:session.id}})).closingBalanceCents, null);
+});
+
+test('caixa legado atribui origem apenas ao dispositivo autenticado do evento de abertura', async () => {
+  const owner = await withSession(await actor());
+  const operator = await withSession(await actor(owner.companyId, 'CASHIER'));
+  const uuid = randomUUID();
+  const occurredAt = new Date().toISOString();
+  const event = {eventId:randomUUID(), feature:'pdv', entity:'cashSession', operation:'create', entityLocalId:uuid,
+    occurredAt, payload:{uuid, status:'open', openedAt:occurredAt, openingBalanceCents:500,
+      userId:owner.userId, deviceId:owner.client,
+      legacyExceptionalClosure:{originalUserId:owner.userId, originalDeviceId:owner.client}}};
+  const pushed = await call(operator,'POST','/sync/push',{protocolVersion:2,events:[event]},202);
+  assert.equal(pushed.accepted.length,1);
+  const session = await prisma.cashSession.findUniqueOrThrow({where:{companyId_localUuid:{companyId:owner.companyId,localUuid:uuid}}});
+  const view = await call(owner,'GET',`/owner/reports/cash-sessions/${session.id}`);
+  assert.equal(view.legacyRecovery.status, 'ADMINISTRATIVE_REVIEW_REQUIRED');
+  assert.equal(view.legacyRecovery.knownOrigin, false);
+  const reviewed = await call(owner,'POST',`/app/cash/legacy-sessions/${uuid}/review`,{
+    requestId:randomUUID(),decision:'REVIEWED',reason:'Eventos e contagem da abertura conferidos',evidenceReference:'ata-21',
+  });
+  const device = await prisma.companyDevice.findFirstOrThrow({where:{companyId:owner.companyId,clientInstanceId:operator.client}});
+  assert.equal(reviewed.audit.originalUserId,operator.userId);
+  assert.equal(reviewed.audit.originalDeviceId,device.id);
+  assert.equal((await call(owner,'GET',`/owner/reports/cash-sessions/${session.id}`)).legacyRecovery.knownOrigin,true);
 });
 
 test('fila de despesas reenviada aplica pagamento e saída juntos após a dependência', async () => {

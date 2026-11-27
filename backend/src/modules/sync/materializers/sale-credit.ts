@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
+import { invalidateCashWorkspaceClosure, lockCashWorkspaceSession } from '../../cash/cash-workspace.service';
 import { appendCredit, findLockedAccount } from '../../customers/customer-credit-operations';
 import type { SyncMaterializerInput, SyncMaterializerResult } from './materializer.types';
 
@@ -31,21 +32,22 @@ export async function prepareSaleCredit(input: SyncMaterializerInput, sale: {
   }
   const {context, tx, event} = input;
   const companyId = context.company.id;
+  const createdAt = new Date(event.occurredAt);
+  const cash = immediate > 0 && sale.cash ? await lockCashWorkspaceSession(tx, sale.cash.id, companyId) : null;
+  const participant = cash && await tx.cashWorkspaceParticipant.findUnique({where: {
+    sessionId_deviceId: {sessionId: cash.id, deviceId: input.sourceDeviceId ?? context.device.id},
+  }});
+  if (immediate > 0 && (!cash || cash.status !== 'open' || cash.workspaceVersion !== 3 ||
+      cash.userId !== context.user.id || !cash.openedAt || createdAt < cash.openedAt ||
+      participant?.companyId !== companyId || participant.userId !== context.user.id)) {
+    return {result: {outcome: 'conflict', code: 'SALE_CREDIT_CASH_REQUIRED', message: 'Confira o caixa do pagamento imediato.'}};
+  }
   const customer = await tx.customer.findFirst({where: {id: sale.customerId, companyId, isActive: true, deletedAt: null}});
   const account = customer && await findLockedAccount(tx, companyId, customer.localUuid);
   if (!account || account.balanceCents < sale.creditUsed ||
       account.balanceCents - sale.creditUsed + sale.creditGenerated > 2147483647) {
     return {result: {outcome: 'conflict', code: 'SALE_CREDIT_BALANCE_UNAVAILABLE',
       message: 'Saldo central de haver insuficiente ou sem abertura comprovada.'}};
-  }
-  const cash = sale.cash && await tx.cashSession.findFirst({where: {
-    id: sale.cash.id, companyId, userId: context.user.id, workspaceVersion: 3, status: 'open',
-  }});
-  const owner = cash && await tx.cashWorkspaceParticipant.findUnique({where: {
-    sessionId_deviceId: {sessionId: cash.id, deviceId: input.sourceDeviceId ?? context.device.id},
-  }});
-  if (immediate > 0 && (!cash || owner?.companyId !== companyId || owner.userId !== context.user.id || !paymentUuid)) {
-    return {result: {outcome: 'conflict', code: 'SALE_CREDIT_CASH_REQUIRED', message: 'Confira o caixa do pagamento imediato.'}};
   }
   if (paymentUuid) {
     const identity = {companyId_localUuid: {companyId, localUuid: paymentUuid}};
@@ -67,7 +69,6 @@ export async function prepareSaleCredit(input: SyncMaterializerInput, sale: {
         sale.creditGenerated, 'Troco mantido como haver com autorização no checkout.');
     }
     if (!cash || !paymentUuid) return;
-    const createdAt = new Date(event.occurredAt);
     const metadata = {source: 'sale_credit_checkout', creditLedgerVersion: 1, actorUserId: context.user.id,
       actorDeviceId: input.sourceDeviceId ?? context.device.id, cashSessionId: cash.id, eventId: event.eventId} satisfies Prisma.InputJsonObject;
     const payment = await tx.financialEvent.create({data: {
@@ -80,5 +81,6 @@ export async function prepareSaleCredit(input: SyncMaterializerInput, sale: {
     }});
     await tx.cashPaymentLink.create({data: {companyId, financialEventId: payment.id, cashEventId: movement.id,
       actorUserId: context.user.id}});
+    await invalidateCashWorkspaceClosure(tx, cash);
   }};
 }

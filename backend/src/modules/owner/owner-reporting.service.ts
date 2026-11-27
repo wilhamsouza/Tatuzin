@@ -1,5 +1,5 @@
 import { asRecord } from '../sync/materializers/payload-utils';
-import { pendingCashFiado } from '../cash/cash-financial-review';
+import { pendingCashReconciliation } from '../cash/cash-financial-review';
 import { cashReceiptSummary } from "../cash/cash-receipt-summary";
 import { CashDivergenceReviewService, canReviewCash } from "../cash/cash-divergence-review.service";
 import type { Prisma } from '@prisma/client';
@@ -753,21 +753,22 @@ export class OwnerReportingService {
 
     const metadata = session.payload != null && typeof session.payload === 'object' && !Array.isArray(session.payload) ? session.payload : {};
     const divergenceReview = await new CashDivergenceReviewService().get(context, cashSessionId);
-    const financialConflicts = await pendingCashFiado(prisma, session);
-    const recoveryClosures = metadata.legacyExceptionalClosure as {originalUserId?: string | null; originalDeviceId?: string | null} | undefined;
+    const financialConflicts = await pendingCashReconciliation(prisma, session);
     const history = session.workspaceVersion === 3 ? [] : await prisma.financialEvent.findMany({where: {
       companyId: context.company.id, eventType: 'legacy_cash_recovery_review',
       metadata: {path: ['cashSessionId'], equals: session.id},
     }, orderBy: [{createdAt: 'asc'}, {id: 'asc'}]});
     const historyOrigin = history.at(-1)?.metadata as {originalUserId?: string | null; originalDeviceId?: string | null} | undefined;
-    const originalUserId = historyOrigin?.originalUserId ?? recoveryClosures?.originalUserId ?? null;
-    const originalDeviceId = historyOrigin?.originalDeviceId ?? recoveryClosures?.originalDeviceId ?? null;
+    const originalUserId = historyOrigin?.originalUserId ?? null;
+    const originalDeviceId = historyOrigin?.originalDeviceId ?? null;
+    const recoveryClosure = history.some(row =>
+      asRecord(asRecord(row.metadata).input).decision === 'CLOSED_WITH_PENDING_RECONCILIATION');
     const knownOrigin = originalUserId !== null && originalDeviceId !== null;
     return {
       financialConflicts,
       exceptionalClosure: metadata.exceptionalClosure ?? null,
       legacyRecovery: session.workspaceVersion === 3 ? null : {
-        status: recoveryClosures ? 'CLOSED_WITH_PENDING_RECONCILIATION'
+        status: recoveryClosure ? 'CLOSED_WITH_PENDING_RECONCILIATION'
           : session.status === 'closed' ? 'HISTORICAL_CLOSURE_PRESERVED' : 'ADMINISTRATIVE_REVIEW_REQUIRED',
         knownOrigin, sessionUuid: session.localUuid, sourceUserId: originalUserId, sourceDeviceId: originalDeviceId,
         reviews: history.map(row => ({id: row.id, recordedAt: row.createdAt, audit: row.metadata})),

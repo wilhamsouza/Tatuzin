@@ -1,4 +1,4 @@
-import { pendingCashFiado, requireFinancialReview } from './cash-financial-review';
+import { pendingCashReconciliation, requireFinancialReview } from './cash-financial-review';
 import { randomUUID } from 'node:crypto';
 import type { CashSession, Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -162,8 +162,8 @@ export class CashWorkspaceService {
    if(closure.status==='SUPERSEDED'||closure.generation!==input.generation||closure.ledgerRevision!==input.revision||session.workspaceRevision!==input.revision)deny('Geracao da conferencia mudou. Atualize antes de confirmar sync.','CASH_CLOSURE_GENERATION_CONFLICT',409);
    if(closure.status==='REVIEW_REQUIRED')deny('Saldo mudou. Nova conferencia obrigatoria.','CASH_CLOSURE_REVIEW_REQUIRED',409);
    if(session.status!=='open')deny('Caixa ja concluido.','CASH_WORKSPACE_CLOSED',409);
-   if ((await pendingCashFiado(tx, session)).length > 0) {
-    deny('Caixa tem recebimentos contestados.', 'CASH_FINANCIAL_RECONCILIATION_REQUIRED', 409);
+   if ((await pendingCashReconciliation(tx, session)).length > 0) {
+    deny('Caixa tem pendências financeiras.', 'CASH_FINANCIAL_RECONCILIATION_REQUIRED', 409);
    }
    const unresolved=await tx.syncEvent.count({where:{
     companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,
@@ -211,7 +211,7 @@ export class CashWorkspaceService {
        asRecord(closure.originalCount).expectedRevision !== input.revision) {
     deny('Nova conferência obrigatória.', 'CASH_CLOSURE_REVIEW_REQUIRED', 409);
    }
-   const pending = await pendingCashFiado(tx, session);
+   const pending = await pendingCashReconciliation(tx, session);
    const participants = await tx.cashWorkspaceParticipant.findMany({where: {sessionId: session.id}});
    const unacknowledged = participants.filter(p => p.lastAckGeneration !== closure.generation).map(p => p.deviceId);
    if (!pending.length && !unacknowledged.length) {
@@ -245,7 +245,7 @@ export class CashWorkspaceService {
   const movements=await tx.cashEvent.findMany({where:{companyId:context.company.id,cashSessionId:{in:sessions.filter(s=>s.status==='open').map(s=>s.id)}}});
   const employees=await Promise.all(sessions.map(async selected=>{
    const expected=selected.status==='closed'?selected.expectedBalanceCents:cashWorkspaceLedgerExpected(selected.openingBalanceCents,movements.filter(event=>event.cashSessionId===selected.id));
-   const pendingFinance = await pendingCashFiado(tx, selected);
+   const pendingFinance = await pendingCashReconciliation(tx, selected);
    const dto=this.dto(selected,selected.participants,selected.closureRequests[0]??null,expected,true,pendingFinance);
    return {employee:{id:selected.userId,name:selected.user?.name??'Funcionario'},activeSessionId:selected.status==='open'?selected.id:null,sessionUuid:selected.localUuid,sessionIds:[selected.id],status:dto.status,expectedBalanceCents:dto.expectedBalanceCents,countedBalanceCents:dto.closureRequest?.countedBalanceCents??null,differenceCents:dto.closureRequest?.differenceCents??null,participants:dto.participants,pendingReasons:[...(dto.status==='REVIEW_REQUIRED'?['BALANCE_CHANGED_RECONFIRM_REQUIRED']:dto.status==='PENDING_SYNC'?['AWAITING_PARTICIPANT_SYNC']:[]), ...(pendingFinance.length ? ['FINANCIAL_RECONCILIATION_REQUIRED'] : [])],financialConflicts:pendingFinance,exceptionalClosure:dto.exceptionalClosure,revision:dto.revision,closureRequest:dto.closureRequest,canCloseExceptionally:activeStates.includes(dto.closureRequest?.status ?? '') && asRecord(selected.closureRequests[0]?.originalCount).expectedRevision===dto.revision && hasEmployeePermission(context.membership.permissions,'employees.manage'),canReview:selected.status==='closed'&&canReviewCash(context)};
   }));
@@ -258,10 +258,10 @@ export class CashWorkspaceService {
   const closure=await tx.cashClosureRequest.findFirst({where:{sessionId:session.id,status:{not:'SUPERSEDED'}},orderBy:{generation:'desc'}});
   const movements=await tx.cashEvent.findMany({where:{companyId:session.companyId,cashSessionId:session.id}});
   const expected=session.status==='closed'?session.expectedBalanceCents:cashWorkspaceLedgerExpected(session.openingBalanceCents,movements);
-  const pendingFinance = await pendingCashFiado(tx, session);
+  const pendingFinance = await pendingCashReconciliation(tx, session);
   return {...this.dto(session,participants,closure,expected,manager,pendingFinance),confirmedMovementUuids:movements.map(movement=>movement.localUuid)};
  }
- private dto(session:CashSession,participants:Array<{deviceId:string;lastAckGeneration:number|null;device:{deviceLabel:string|null}}>,closure:{requestId:string;generation:number;ledgerRevision:number;status:string;countedBalanceCents:number;expectedBalanceCents:number;differenceCents:number;reason:string|null}|null,expected:number|null,manager:boolean,financialConflicts: Awaited<ReturnType<typeof pendingCashFiado>>) {
+ private dto(session:CashSession,participants:Array<{deviceId:string;lastAckGeneration:number|null;device:{deviceLabel:string|null}}>,closure:{requestId:string;generation:number;ledgerRevision:number;status:string;countedBalanceCents:number;expectedBalanceCents:number;differenceCents:number;reason:string|null}|null,expected:number|null,manager:boolean,financialConflicts: Awaited<ReturnType<typeof pendingCashReconciliation>>) {
   const policy=originalPolicy(session);const visible=manager||!policy.blindClosureEnabled||session.status==='closed';
   const exceptionalClosure = asRecord(session.payload).exceptionalClosure ?? null;
   const closedStatus = exceptionalClosure || financialConflicts.length ? closedWithPending : 'CLOSED';

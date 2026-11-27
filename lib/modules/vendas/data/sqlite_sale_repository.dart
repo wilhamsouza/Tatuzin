@@ -451,13 +451,15 @@ class SqliteSaleRepository implements SaleRepository {
   ) async {
     if (!_operationalContext.hasRemoteSession) return;
     final rows = await db.rawQuery(
-      'SELECT e.event_id FROM ${TableNames.operationalSyncEvents} e '
+      'SELECT 1 FROM ${TableNames.syncRegistros} '
+      "WHERE feature_key='sales' AND local_uuid=? AND remote_id IS NOT NULL "
+      'UNION ALL SELECT 1 FROM ${TableNames.operationalSyncEvents} e '
       "WHERE e.entity='sale' AND e.entity_local_id=? AND ("
       "json_extract(e.payload_json, '\$.creditLedger.version')=1 OR "
       "EXISTS (SELECT 1 FROM ${TableNames.configuracoes} c WHERE "
       "c.chave='cash.owner:' || json_extract(e.payload_json, '\$.cashSessionUuid') "
       "AND json_extract(c.valor_json, '\$.version')=3))",
-      [saleUuid],
+      [saleUuid, saleUuid],
     );
     if (rows.isNotEmpty) {
       throw const ValidationException(

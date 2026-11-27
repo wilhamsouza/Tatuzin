@@ -9,8 +9,7 @@ type AccountRow = { id: string; state: string; balanceCents: number; revision: n
 type OpeningRow = { customerLocalUuid: string; kind: string; deltaCents: number; actorUserId: string; deviceId: string; reason: string | null; accountId: string };
 export type CreditOpeningInput = { customerLocalUuid: string; operationId: string; openingBalanceCents: number; reason: string };
 
-/** Internal primitive. It is deliberately not exposed by HTTP or called by sync:
- * historic balances must be reviewed before any account is initialized. */
+/** Opens a central ledger after an authorized review of the opening balance. */
 export class CustomerCreditLedgerService {
   async initialize(context: AppContext, input: CreditOpeningInput): Promise<AccountRow> {
     if (!['OWNER', 'ADMIN'].includes(context.membership.role) ||

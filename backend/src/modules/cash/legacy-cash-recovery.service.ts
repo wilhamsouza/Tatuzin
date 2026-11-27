@@ -50,6 +50,7 @@ export class LegacyCashRecoveryService {
           AND e.entity='cashSession' AND e.operation='create' AND e.status='ACCEPTED'
           AND lower(COALESCE(e.payload->>'status',e.payload->>'state','open')) IN ('open','aberto')
           AND e."userId"=${session.userId} AND e."deviceId"=${session.deviceId}
+          AND a."createdAt" <= ${session.openedAt} AND d."createdAt" <= ${session.openedAt}
         ORDER BY e."createdAt" LIMIT 1`;
       const audit = {...identities, originalUserId: origin?.userId ?? null, originalDeviceId: origin?.deviceId ?? null,
         originalStatus: session.status, originalOpenedAt: session.openedAt?.toISOString() ?? null,

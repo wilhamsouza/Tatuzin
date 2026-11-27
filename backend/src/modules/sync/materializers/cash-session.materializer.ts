@@ -51,7 +51,7 @@ export class CashSessionMaterializer {
         },
       },
     });
-    if (existing != null && asRecord(asRecord(existing.payload).openingDetails).version === 2) {
+    if (existing != null) {
       await input.tx.$queryRaw`SELECT "id" FROM "CashSession" WHERE "id" = ${existing.id} AND "companyId" = ${input.context.company.id} FOR UPDATE`;
       existing = await input.tx.cashSession.findUnique({where:{companyId_localUuid:{companyId:input.context.company.id,localUuid}}});
     }
@@ -110,6 +110,15 @@ export class CashSessionMaterializer {
     const normalizedStatus = requestedStatus as 'open' | 'closed';
 
     const savedPayload = asRecord(existing?.payload);
+    if (existing && savedPayload.legacyExceptionalClosure != null) {
+      const reviewId = firstString(asRecord(savedPayload.legacyExceptionalClosure), ['reviewEventId']);
+      const review = reviewId && await input.tx.financialEvent.findFirst({where: {
+        id: reviewId, companyId: input.context.company.id, eventType: 'legacy_cash_recovery_review',
+        metadata: {path: ['cashSessionId'], equals: existing.id},
+      }});
+      if (review) return {outcome: 'conflict', code: 'CASH_SESSION_CLOSURE_IMMUTABLE',
+        message: 'Encerramento administrativo registrado. Envie as evidências para a conciliação do caixa.'};
+    }
     const storedOpening = savedPayload.openingDetails;
     const openingRaw = input.payload.openingDetails ?? storedOpening;
     const closingRaw = input.payload.closingDetails ?? savedPayload.closingDetails;
@@ -405,9 +414,10 @@ export class CashSessionMaterializer {
   }
 
   private mergePayload(existingPayload: unknown, payload: Record<string, unknown>) {
+    const {legacyExceptionalClosure: _serverClosure, ...reported} = payload;
     const merged = {
       ...asRecord(existingPayload),
-      ...payload,
+      ...reported,
     };
     const operatorName =
       firstString(payload, ['operatorName']) ??

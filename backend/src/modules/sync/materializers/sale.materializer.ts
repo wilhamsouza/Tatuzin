@@ -1,6 +1,7 @@
 import { prepareSaleCredit } from './sale-credit';
 import { z } from "zod";
 import {
+  asRecord,
   domainIdentityFor,
   firstDate,
   firstIdentity,
@@ -112,11 +113,24 @@ export class SaleMaterializer {
       },
     });
     if (existing != null) {
-      if (input.payload.creditLedger !== undefined &&
-          (existing.creditUsedCents !== input.payload.creditUsedCents ||
-           existing.creditGeneratedCents !== input.payload.creditGeneratedCents ||
-           existing.customerId !== await this.resolveCustomerId(input))) {
-        return {outcome: 'conflict', code: 'SALE_CREDIT_IDENTITY_CONFLICT', message: 'Venda reapresentada diverge do haver original.'};
+      if (input.payload.creditLedger !== undefined) {
+        const accepted = await input.tx.syncEvent.findFirst({where: {
+          companyId: input.context.company.id, entity: 'sale', entityServerId: existing.id, status: 'ACCEPTED',
+        }, orderBy: {createdAt: 'asc'}, select: {payload: true}});
+        const original = asRecord(accepted?.payload);
+        const previousLedger = asRecord(original.creditLedger);
+        const incomingLedger = asRecord(input.payload.creditLedger);
+        if (previousLedger.version !== 1 || incomingLedger.version !== previousLedger.version ||
+            incomingLedger.paymentUuid !== previousLedger.paymentUuid ||
+            incomingLedger.generationAuthorized !== previousLedger.generationAuthorized ||
+            input.payload.immediateReceivedCents !== original.immediateReceivedCents ||
+            input.payload.cashSessionUuid !== original.cashSessionUuid ||
+            this.paymentMethod(input) !== existing.paymentMethod ||
+            existing.creditUsedCents !== input.payload.creditUsedCents ||
+            existing.creditGeneratedCents !== input.payload.creditGeneratedCents ||
+            existing.customerId !== await this.resolveCustomerId(input)) {
+          return {outcome: 'conflict', code: 'SALE_CREDIT_IDENTITY_CONFLICT', message: 'Venda reapresentada diverge do haver original.'};
+        }
       }
       if (note) {
         const prior = await input.tx.fiadoNote.findUnique({where: {companyId_saleId: {companyId: note.companyId, saleId: existing.id}}});

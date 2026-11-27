@@ -11,11 +11,25 @@ export function requireFinancialReview(context: AppContext) {
   }
 }
 
-export async function pendingCashFiado(tx: Prisma.TransactionClient, session: CashSession) {
-  return tx.syncConflict.findMany({
-    where: {companyId: session.companyId, userId: session.userId ?? '',
-      entity: 'fiadoReceipt', status: 'OPEN',
-      syncEvent: {payload: {path: ['cashSessionUuid'], equals: session.localUuid}}},
-    select: {id: true, code: true, entityLocalId: true},
-  });
+export async function pendingCashReconciliation(tx: Prisma.TransactionClient, session: CashSession) {
+  const [receipts, refunds] = await Promise.all([
+    tx.syncConflict.findMany({
+      where: {companyId: session.companyId, userId: session.userId ?? '',
+        entity: 'fiadoReceipt', status: 'OPEN',
+        syncEvent: {payload: {path: ['cashSessionUuid'], equals: session.localUuid}}},
+      select: {id: true, code: true, entityLocalId: true},
+    }),
+    tx.$queryRaw<Array<{id: string; code: string; entityLocalId: string}>>`
+      SELECT request.id, 'REFUND_RECONCILIATION_REQUIRED' AS code, request."localUuid" AS "entityLocalId"
+      FROM "FinancialEvent" request
+      WHERE request."companyId" = ${session.companyId} AND request."eventType" = 'financial_refund_pending'
+        AND request.metadata->>'originCashSessionId' = ${session.id}
+        AND NOT EXISTS (
+          SELECT 1 FROM "FinancialEvent" completed
+          WHERE completed."companyId" = request."companyId"
+            AND completed.metadata->>'pendingRequestEventId' = request.id
+        )
+      ORDER BY request."createdAt", request.id`,
+  ]);
+  return [...receipts, ...refunds];
 }

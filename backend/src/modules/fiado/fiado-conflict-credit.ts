@@ -97,6 +97,9 @@ export async function reverseConflictCredit(context: AppContext, conflictId: str
     if (usage || account.balanceCents < original.deltaCents) {
       throw new AppError('Haver com consumo posterior requer conferência de origem.', 409, 'CREDIT_POSSIBLY_CONSUMED');
     }
+    if (input.refundedAmountCents != null && input.refundedAmountCents !== original.deltaCents) {
+      throw new AppError('O comprovante diverge do valor do haver.', 422, 'CREDIT_REFUND_AMOUNT_MISMATCH');
+    }
     const payload = source.syncEvent.payload as {paymentMethod: string};
     const request = await findRefundRequest(tx, context, operationId, input);
     const refund = assessRefund(context, input, payload.paymentMethod, origin, destination);
