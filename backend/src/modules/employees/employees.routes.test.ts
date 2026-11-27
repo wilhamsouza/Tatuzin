@@ -128,6 +128,45 @@ describe("employees PRO module", () => {
     );
   });
 
+  it("restricts financial permission delegation and credential changes to the owner", async () => {
+    const owner = await createFixture({ plan: "pro" });
+    const manager = await createEmployeeActor(owner, {
+      name: "Financial delegation manager", role: "MANAGER", permissions: ["employees.manage"],
+    });
+    const managerUser = await prisma.user.findUniqueOrThrow({where: {id: manager.userId}});
+    const managerClient = owner.clientInstanceId + "-manager";
+    await prisma.companyDevice.create({data: {
+      companyId: owner.companyId, userId: manager.userId, clientInstanceId: managerClient, status: "ACTIVE",
+    }});
+    const managerToken = signToken({
+      userId: manager.userId, companyId: owner.companyId, membershipId: manager.membershipId,
+      membershipRole: "OPERATOR", email: managerUser.email, clientInstanceId: managerClient,
+    });
+    const cashier = await createEmployeeActor(owner, {
+      name: "Financial delegation cashier", role: "CASHIER", permissions: ["cash.open"],
+    });
+    const cashierProfile = await prisma.employeeProfile.findFirstOrThrow({
+      where: {companyId: owner.companyId, userId: cashier.userId},
+    });
+    const path = `/employees/${cashierProfile.id}`;
+    const grant = {permissions: ["cash.open", "financial.cash.adjust"]};
+    const denied = await requestJson("PATCH", path, {token: managerToken, body: grant});
+    assert.equal(denied.status, 403);
+    assert.equal(denied.data.code, "EMPLOYEE_FINANCIAL_PERMISSION_FORBIDDEN");
+
+    const createdWithoutAuthorization = await requestJson("POST", "/employees", {
+      token: managerToken, body: {name: "Unapproved", role: "CASHIER", ...grant},
+    });
+    assert.equal(createdWithoutAuthorization.status, 403);
+    assert.equal((await requestJson("PATCH", path, {token: owner.token, body: grant})).status, 200);
+    const reset = await requestJson("POST", path + "/access/temporary-password", {token: managerToken});
+    assert.equal(reset.status, 403);
+    assert.equal(reset.data.code, "EMPLOYEE_FINANCIAL_PERMISSION_FORBIDDEN");
+
+    const saved = await prisma.employeeProfile.findUniqueOrThrow({where: {id: cashierProfile.id}});
+    assert.deepEqual(saved.permissions, grant.permissions);
+  });
+
   it("blocks app context for DISABLED employee profiles", async () => {
     const fixture = await createFixture({ plan: "pro", role: "ADMIN" });
     await prisma.employeeProfile.create({

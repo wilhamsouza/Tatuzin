@@ -15,6 +15,12 @@ export const EMPLOYEE_STATUSES = ['ACTIVE', 'INVITED', 'DISABLED'] as const;
 
 export type EmployeeStatus = (typeof EMPLOYEE_STATUSES)[number];
 
+export const FINANCIAL_ADJUSTMENT_PERMISSIONS = [
+  'financial.cash.adjust',
+  'financial.debt.adjust',
+  'financial.credit.adjust',
+] as const;
+
 export const EMPLOYEE_PERMISSIONS = [
   'sales.create',
   'sales.cancel',
@@ -22,9 +28,7 @@ export const EMPLOYEE_PERMISSIONS = [
   'cash.open',
   'cash.close',
   'cash.withdraw',
-  'financial.cash.adjust',
-  'financial.debt.adjust',
-  'financial.credit.adjust',
+  ...FINANCIAL_ADJUSTMENT_PERMISSIONS,
   'products.read',
   'products.write',
   'stock.adjust',
