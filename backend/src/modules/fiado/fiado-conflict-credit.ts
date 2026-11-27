@@ -1,9 +1,11 @@
+import { appendCredit, lockAccount } from '../customers/customer-credit-operations';
+import { assessRefund, findRefundRequest, lockRefundSessions, preservePendingRefund, recordPhysicalRefund, refundSchema } from '../cash/financial-refund';
 import type { CashSession, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../database/prisma';
 import { AppError } from '../../shared/http/app-error';
 import type { AppContext } from '../app/app-context.types';
-import { invalidateCashWorkspaceClosure, lockCashWorkspaceSession } from '../cash/cash-workspace.service';
+import { invalidateCashWorkspaceClosure } from '../cash/cash-workspace.service';
 import { hasEmployeePermission } from '../employees/employee-permissions';
 
 export const conflictCreditDecision = z.object({
@@ -23,33 +25,6 @@ export function requireCreditWrite(context: AppContext) {
   if (!hasEmployeePermission(context.membership.permissions, 'customers.write')) {
     throw new AppError('Sem permissão para operar haver.', 403, 'CREDIT_WRITE_FORBIDDEN');
   }
-}
-
-async function lockAccount(tx: Tx, companyId: string, customerUuid: string) {
-  await tx.$queryRaw`SELECT id FROM "CustomerCreditAccount"
-    WHERE "companyId" = ${companyId} AND "customerLocalUuid" = ${customerUuid} FOR UPDATE`;
-  const account = await tx.customerCreditAccount.findUnique({
-    where: {companyId_customerLocalUuid: {companyId, customerLocalUuid: customerUuid}},
-  });
-  if (!account || account.state !== 'ACTIVE' || !account.initializedAt) {
-    throw new AppError('Haver exige abertura central conferida.', 409, 'CREDIT_ACCOUNT_UNVERIFIED');
-  }
-  return account;
-}
-
-async function appendCredit(tx: Tx, context: AppContext, account: Awaited<ReturnType<typeof lockAccount>>,
-    operationId: string, kind: string, cents: number, reason: string) {
-  const balance = account.balanceCents + cents;
-  if (balance < 0 || balance > 2147483647) {
-    throw new AppError('Saldo de haver exige conferência.', 409, 'CREDIT_BALANCE_CONFLICT');
-  }
-  const entry = await tx.customerCreditEntry.create({data: {
-    companyId: account.companyId, accountId: account.id, operationId, kind, deltaCents: cents,
-    balanceBeforeCents: account.balanceCents, balanceAfterCents: balance, accountRevision: account.revision + 1,
-    actorUserId: context.user.id, deviceId: context.device.id, reason,
-  }});
-  await tx.customerCreditAccount.update({where: {id: account.id}, data: {balanceCents: balance, revision: entry.accountRevision}});
-  return entry;
 }
 
 async function recordCreditCash(tx: Tx, context: AppContext, session: CashSession, localUuid: string,
@@ -89,10 +64,7 @@ export async function issueConflictCredit(tx: Tx, context: AppContext, sessionId
   return entry.id;
 }
 
-export const conflictCreditReversalSchema = z.object({
-  requestId: z.string().uuid(), reason: z.string().trim().min(8).max(500),
-  refundReference: z.string().trim().min(1).max(180), refundConfirmed: z.literal(true),
-}).strict();
+export const conflictCreditReversalSchema = refundSchema;
 
 export async function reverseConflictCredit(context: AppContext, conflictId: string,
     input: z.infer<typeof conflictCreditReversalSchema>) {
@@ -107,7 +79,7 @@ export async function reverseConflictCredit(context: AppContext, conflictId: str
     });
     if (!source || original?.kind !== issueKind) throw new AppError('Haver de origem não encontrado.', 404, 'CREDIT_ENTRY_NOT_FOUND');
     const data = source.resolution as {cashSessionId: string};
-    const session = await lockCashWorkspaceSession(tx, data.cashSessionId, companyId);
+    const {origin, destination} = await lockRefundSessions(tx, context, data.cashSessionId, input);
     const account = await lockAccount(tx, companyId, original.account.customerLocalUuid);
     const operationId = `fiado-conflict-credit-reversal:${conflictId}`;
     const existing = await tx.financialEvent.findUnique({where: {companyId_localUuid: {companyId, localUuid: operationId}}});
@@ -120,18 +92,24 @@ export async function reverseConflictCredit(context: AppContext, conflictId: str
       }
       return {id: existing.id, deltaCents: existing.amountCents};
     }
-    if (!session || session.status !== 'open') {
-      throw new AppError('Caixa de origem encerrado. O destino do estorno exige conferência.', 409, 'CREDIT_SOURCE_CASH_CLOSED');
-    }
     const usage = await tx.customerCreditEntry.count({where: {companyId, accountId: account.id,
       accountRevision: {gt: original.accountRevision}, deltaCents: {lt: 0}}});
     if (usage || account.balanceCents < original.deltaCents) {
       throw new AppError('Haver com consumo posterior requer conferência de origem.', 409, 'CREDIT_POSSIBLY_CONSUMED');
     }
     const payload = source.syncEvent.payload as {paymentMethod: string};
+    const request = await findRefundRequest(tx, context, operationId, input);
+    const refund = assessRefund(context, input, payload.paymentMethod, origin, destination);
+    if (!refund.method) return preservePendingRefund(tx, context, null, data.cashSessionId, request, refund.pendingReason);
     const entry = await appendCredit(tx, context, account, operationId, reversalKind, -original.deltaCents, input.reason);
-    const financial = await recordCreditCash(tx, context, session, operationId, 'fiado_conflict_credit_reversal',
-      entry.deltaCents, payload.paymentMethod, null, audit);
+    const financial = await tx.financialEvent.create({data: {
+      companyId, localUuid: operationId, eventType: 'fiado_conflict_credit_reversal',
+      amountCents: entry.deltaCents, paymentType: refund.method, createdAt: new Date(),
+      metadata: {...audit, originCashSessionId: data.cashSessionId, refundCashSessionId: refund.cash?.id ?? null,
+        pendingRequestEventId: request.previous?.id ?? null},
+    }});
+    await recordPhysicalRefund(tx, context, refund.cash, financial, 'fiado_conflict_credit_reversal',
+      'Estorno de haver de recebimento contestado.');
     return {id: financial.id, deltaCents: entry.deltaCents};
   });
 }

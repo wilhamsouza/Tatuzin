@@ -43,12 +43,16 @@ export async function confirmedFiadoSnapshot(
       ) AND NOT EXISTS (
         SELECT 1 FROM reversals r LEFT JOIN payments p ON r."localUuid" = 'fiado-reversal:' || p.id
         WHERE p.id IS NULL OR r."amountCents" <> -p."amountCents" OR
-          r."paymentType" IS DISTINCT FROM p."paymentMethod" OR NOT EXISTS (
+          (
+            r."paymentType" IN ('pix', 'cartao') AND r.metadata->>'refundMethod' = r."paymentType" AND
+            r.metadata->>'refundConfirmed' = 'true' AND length(r.metadata->>'refundReference') > 0
+            AND r.metadata->>'originalPaymentUuid' = p."localUuid"
+          ) IS NOT TRUE AND NOT EXISTS (
             SELECT 1 FROM "CashPaymentLink" l
             JOIN "CashEvent" c ON c."companyId" = l."companyId" AND c.id = l."cashEventId"
             WHERE l."companyId" = ${companyId} AND l."financialEventId" = r.id
               AND c."eventType" = 'estorno_recebimento_fiado' AND c."amountCents" = r."amountCents"
-              AND c."paymentMethod" = p."paymentMethod"
+              AND c."paymentMethod" = r."paymentType"
           )
       ) AS verified`;
   const valid = ledger.verified && ledger.paid >= 0n && ledger.paid <= BigInt(originalCents);

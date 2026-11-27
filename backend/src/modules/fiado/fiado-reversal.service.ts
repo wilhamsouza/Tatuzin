@@ -1,3 +1,4 @@
+import { assessRefund, findRefundRequest, lockRefundSessions, preservePendingRefund, recordPhysicalRefund, refundSchema } from '../cash/financial-refund';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { prisma } from '../../database/prisma';
@@ -8,14 +9,10 @@ import { SyncVersionService } from '../sync/sync-version.service';
 import { confirmedFiadoBalance, confirmedFiadoSnapshot } from './confirmed-fiado-balance';
 import { requireFinancialReview } from '../cash/cash-financial-review';
 
-export const fiadoReversalSchema = z.object({
-  requestId: z.string().uuid(),
-  reason: z.string().trim().min(8).max(500),
-  refundReference: z.string().trim().min(1).max(180),
-  refundConfirmed: z.literal(true),
+export const fiadoReversalSchema = refundSchema;
+export const fiadoCancellationSchema = z.object({
+  requestId: z.string().uuid(), reason: z.string().trim().min(8).max(500),
 }).strict();
-
-export const fiadoCancellationSchema = fiadoReversalSchema.pick({requestId: true, reason: true});
 
 export class FiadoReversalService {
   async cancelUnpaidSale(context: AppContext, saleUuid: string, input: z.infer<typeof fiadoCancellationSchema>) {
@@ -80,23 +77,21 @@ export class FiadoReversalService {
       if (!payment || !financial || !movement?.cashSessionId) {
         throw new AppError('Recebimento vinculado não encontrado.', 404, 'FIADO_POSTED_PAYMENT_NOT_FOUND');
       }
-      const session = await lockCashWorkspaceSession(tx, movement.cashSessionId, companyId);
+      const {origin, destination} = await lockRefundSessions(tx, context, movement.cashSessionId, input);
       await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${companyId} AND id = ${payment.saleId} FOR UPDATE`;
       const localUuid = `fiado-reversal:${payment.id}`;
       const where = {companyId_localUuid: {companyId, localUuid}};
-      const metadata = {...input, actorUserId: context.user.id, actorDeviceId: context.device.id,
+      const request = await findRefundRequest(tx, context, localUuid, input);
+      const audit = {...input, actorUserId: context.user.id, actorDeviceId: context.device.id,
         cashSessionId: movement.cashSessionId, originalPaymentUuid: paymentUuid,
         originalFinancialEventId: financial.id, originalCashEventId: movement.id};
       const existing = await tx.financialEvent.findUnique({where});
       if (existing) {
-        if (!isDeepStrictEqual(existing.metadata, metadata)) {
+        const prior = existing.metadata as Record<string, unknown>;
+        if (!Object.entries(audit).every(([key, value]) => prior[key] === value)) {
           throw new AppError('O recebimento já tem um estorno registrado.', 409, 'FIADO_REVERSAL_CONFLICT');
         }
         return {id: existing.id, paymentUuid, amountCents: existing.amountCents};
-      }
-      if (!session || session.workspaceVersion !== 3 || session.status !== 'open') {
-        throw new AppError('Caixa de origem encerrado. O destino do estorno exige conferência.',
-          409, 'FIADO_REVERSAL_CASH_CLOSED');
       }
       const sale = await tx.sale.findFirst({where: {id: payment.saleId, companyId, status: 'active', paymentType: 'fiado'},
         include: {fiadoNotes: true}});
@@ -106,15 +101,19 @@ export class FiadoReversalService {
           await confirmedFiadoBalance(tx, companyId, sale.id, sale.totalAmountCents) === null) {
         throw new AppError('Estorno exige um recebimento integralmente vinculado.', 409, 'FIADO_REVERSAL_REVIEW_REQUIRED');
       }
+      const refund = assessRefund(context, input, payment.paymentMethod, origin, destination);
+      if (!refund.method) {
+        return preservePendingRefund(tx, context, sale.id, movement.cashSessionId, request, refund.pendingReason);
+      }
+      const metadata = {...audit, originalPaymentMethod: payment.paymentMethod,
+        refundMethod: refund.method, refundCashSessionId: refund.cash?.id ?? null,
+        pendingRequestEventId: request.previous?.id ?? null};
       const now = new Date();
       const reversal = await tx.financialEvent.create({data: {companyId, saleId: sale.id,
-        localUuid, eventType: 'fiado_payment_reversal', amountCents: -payment.amountCents, paymentType: payment.paymentMethod,
+        localUuid, eventType: 'fiado_payment_reversal', amountCents: -payment.amountCents, paymentType: refund.method,
         metadata, createdAt: now}});
-      const cash = await tx.cashEvent.create({data: {companyId, cashSessionId: session.id, localUuid,
-        eventType: 'estorno_recebimento_fiado', amountCents: reversal.amountCents, paymentMethod: payment.paymentMethod,
-        referenceType: 'financialEvent', referenceId: reversal.id, notes: 'Estorno integral de recebimento de fiado.', createdAt: now}});
-      await tx.cashPaymentLink.create({data: {companyId, financialEventId: reversal.id, cashEventId: cash.id, actorUserId: context.user.id}});
-      await invalidateCashWorkspaceClosure(tx, session);
+      await recordPhysicalRefund(tx, context, refund.cash, reversal,
+        'estorno_recebimento_fiado', 'Estorno integral de recebimento de fiado.');
       const serverVersion = await new SyncVersionService().nextCompanyVersion(tx, companyId);
       await tx.syncEvent.create({data: {companyId, deviceId: context.device.id, userId: context.user.id,
         originSessionId: context.originSessionId, eventId: reversal.id, entityLocalId: localUuid, entityServerId: reversal.id,

@@ -1400,7 +1400,9 @@ export class SyncEventService {
     if (!reversal || !sale || !note || note.companyId !== companyId || typeof originalPaymentUuid !== 'string') return null;
     return {companyId, noteUuid: note.localUuid, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
       reversalUuid: reversal.localUuid, originalPaymentUuid, amountCents: -reversal.amountCents,
-      paymentMethod: reversal.paymentType, occurredAt: reversal.createdAt.toISOString(),
+      paymentMethod: reversal.paymentType,
+      originalPaymentMethod: asPayloadRecord(reversal.metadata).originalPaymentMethod ?? reversal.paymentType,
+      occurredAt: reversal.createdAt.toISOString(),
       ...await confirmedFiadoSnapshot(prisma, companyId, sale.id, note.originalCents)};
   }
 

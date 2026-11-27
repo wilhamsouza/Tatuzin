@@ -290,7 +290,8 @@ class SqliteOperationalSyncProjectionApplier
         PaymentMethodNoteCodec.parse(
               rows.single['observacao'] as String?,
             )?.dbValue !=
-            projection['paymentMethod']) {
+            (projection['originalPaymentMethod'] ??
+                projection['paymentMethod'])) {
       throw StateError('Estorno aguarda recebimento original e seus vínculos.');
     }
     final original = rows.single;
