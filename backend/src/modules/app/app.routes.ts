@@ -1,3 +1,4 @@
+import { LegacyCashRecoveryService, legacyCashReviewSchema } from '../cash/legacy-cash-recovery.service';
 import { FinancialAdjustmentsService, financialAdjustmentSchema } from '../cash/financial-adjustments.service';
 import { ManagedSaleCancellationService, managedSaleCancellationSchema } from '../sales/managed-sale-cancellation.service';
 import { conflictCreditReversalSchema, reverseConflictCredit } from '../fiado/fiado-conflict-credit';
@@ -129,6 +130,12 @@ const fiadoConflicts = new FiadoConflictService();
 const fiadoReversals = new FiadoReversalService();
 const managedSaleCancellation = new ManagedSaleCancellationService();
 const financialAdjustments = new FinancialAdjustmentsService();
+const legacyCashRecovery = new LegacyCashRecoveryService();
+
+appRouter.post('/cash/legacy-sessions/:uuid/review', requireAppContext, validateBody(legacyCashReviewSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await legacyCashRecovery.review(request.appContext!, cashBusinessId(request.params.uuid), request.body));
+  }));
 
 appRouter.post('/cash/financial-adjustments', requireAppContext, validateBody(financialAdjustmentSchema),
   asyncHandler(async (request, response) => {

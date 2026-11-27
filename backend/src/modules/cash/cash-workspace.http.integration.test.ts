@@ -532,6 +532,26 @@ test('ajustes de caixa, dívida e haver usam trilhas e permissões distintas', a
   assert.equal((await prisma.customerCreditAccount.findUniqueOrThrow({where:{id:account.id}})).balanceCents, 500);
 });
 
+test('recuperação e fechamento excepcional de caixa legado preservam a autoria desconhecida', async () => {
+  const f = await financialFixture();
+  const session = await prisma.cashSession.create({data:{companyId:f.companyId, status:'open', localUuid:randomUUID(),
+    userId:f.operator.userId, workspaceVersion:2, openingBalanceCents:200, expectedBalanceCents:215}});
+  const path = `/app/cash/legacy-sessions/${session.localUuid}/review`;
+  const input = {requestId:randomUUID(), decision:'CLOSED_WITH_PENDING_RECONCILIATION', countedBalanceCents:190,
+    reason:'Contagem conferida no arquivo do aparelho', evidenceReference:'arquivo-legado-1'};
+  await call(f.operator,'POST',path,input,403);
+  await call(f.otherTenant,'POST',path,input,404);
+  const result = await call(f.owner,'POST',path,input);
+  assert.deepEqual(await call(f.owner,'POST',path,input),result);
+  assert.equal(result.audit.originalUserId, null);
+  const updated = await prisma.cashSession.findUniqueOrThrow({where:{id: session.id}});
+  assert.equal(updated.status,'closed');
+  assert.equal(updated.openingBalanceCents,200);
+  assert.equal(updated.expectedBalanceCents,215);
+  assert.equal(updated.closingBalanceCents,null);
+  await call(f.owner,'POST',path,{...input,requestId:randomUUID()},409);
+});
+
 test('recuperação exige a sessão original e isola os dados por empresa', async () => {
   const legacyActor = await actor();
   const origin = await withSession(legacyActor);

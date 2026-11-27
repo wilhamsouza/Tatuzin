@@ -1,3 +1,4 @@
+import { asRecord } from '../sync/materializers/payload-utils';
 import { pendingCashFiado } from '../cash/cash-financial-review';
 import { cashReceiptSummary } from "../cash/cash-receipt-summary";
 import { CashDivergenceReviewService, canReviewCash } from "../cash/cash-divergence-review.service";
@@ -745,7 +746,7 @@ export class OwnerReportingService {
             where: {
               companyId: context.company.id,
               saleId: { in: saleIds },
-              eventType: { in: ['sale_return_admin', 'sale_canceled_admin'] },
+              eventType: { in: ['sale_return_admin', 'sale_canceled_admin', 'sale_cancellation', 'fiado_sale_cancellation'] },
             },
             orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }],
           });
@@ -753,13 +754,23 @@ export class OwnerReportingService {
     const metadata = session.payload != null && typeof session.payload === 'object' && !Array.isArray(session.payload) ? session.payload : {};
     const divergenceReview = await new CashDivergenceReviewService().get(context, cashSessionId);
     const financialConflicts = await pendingCashFiado(prisma, session);
-    const knownOrigin = session.user?.id != null && session.device?.id != null;
+    const recoveryClosures = metadata.legacyExceptionalClosure as {originalUserId?: string | null; originalDeviceId?: string | null} | undefined;
+    const history = session.workspaceVersion === 3 ? [] : await prisma.financialEvent.findMany({where: {
+      companyId: context.company.id, eventType: 'legacy_cash_recovery_review',
+      metadata: {path: ['cashSessionId'], equals: session.id},
+    }, orderBy: [{createdAt: 'asc'}, {id: 'asc'}]});
+    const historyOrigin = history.at(-1)?.metadata as {originalUserId?: string | null; originalDeviceId?: string | null} | undefined;
+    const originalUserId = historyOrigin?.originalUserId ?? recoveryClosures?.originalUserId ?? null;
+    const originalDeviceId = historyOrigin?.originalDeviceId ?? recoveryClosures?.originalDeviceId ?? null;
+    const knownOrigin = originalUserId !== null && originalDeviceId !== null;
     return {
       financialConflicts,
       exceptionalClosure: metadata.exceptionalClosure ?? null,
       legacyRecovery: session.workspaceVersion === 3 ? null : {
-        status: session.status === 'closed' ? 'HISTORICAL_CLOSURE_PRESERVED' : 'ADMINISTRATIVE_REVIEW_REQUIRED',
-        knownOrigin, sourceUserId: session.user?.id ?? null, sourceDeviceId: session.device?.id ?? null,
+        status: recoveryClosures ? 'CLOSED_WITH_PENDING_RECONCILIATION'
+          : session.status === 'closed' ? 'HISTORICAL_CLOSURE_PRESERVED' : 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        knownOrigin, sessionUuid: session.localUuid, sourceUserId: originalUserId, sourceDeviceId: originalDeviceId,
+        reviews: history.map(row => ({id: row.id, recordedAt: row.createdAt, audit: row.metadata})),
         originalCloseRecorded: session.closedAt !== null && session.closingBalanceCents !== null,
       },
       cashWorkspaceVersion: session.workspaceVersion,
@@ -810,8 +821,9 @@ export class OwnerReportingService {
       if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
       await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
       const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
-        paymentType: 'fiado', OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
-          {fiadoPayments: {some: {companyId: context.company.id}}}]}});
+        OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}},
+          {financialEvents: {some: {companyId: context.company.id, eventType: 'sale_payment'}}}]}});
       if (managed) {
         throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
       }
@@ -931,8 +943,9 @@ export class OwnerReportingService {
       if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
       await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
       const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
-        paymentType: 'fiado', OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
-          {fiadoPayments: {some: {companyId: context.company.id}}}]}});
+        OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}},
+          {financialEvents: {some: {companyId: context.company.id, eventType: 'sale_payment'}}}]}});
       if (managed) {
         throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
       }
@@ -1430,7 +1443,7 @@ export class OwnerReportingService {
         items: { orderBy: { createdAt: 'asc' } },
         financialEvents: {
           where: {
-            eventType: { in: ['sale_return_admin', 'sale_canceled_admin'] },
+            eventType: { in: ['sale_return_admin', 'sale_canceled_admin', 'sale_cancellation', 'fiado_sale_cancellation', 'sale_refund'] },
           },
           orderBy: { createdAt: 'desc' },
         },
@@ -1919,7 +1932,8 @@ function serializeCashSessionRow(session: OwnerCashSessionRow) {
     closedAt: session.closedAt?.toISOString() ?? null,
     employee: serializeCashSessionEmployee(session.user),
     status: normalizeCashSessionStatus(session),
-    statusLabel: cashStatusLabel(session),
+    statusLabel: asRecord(session.payload).legacyExceptionalClosure || asRecord(session.payload).exceptionalClosure
+      ? 'Fechado com pendências de conciliação' : cashStatusLabel(session),
     receiptBreakdownAvailable: totals.receiptBreakdownAvailable,
     receiptBreakdownUnavailableReason: totals.receiptBreakdownUnavailableReason,
     totalSoldCents: totals.totalSoldCents,
@@ -1986,12 +2000,12 @@ function serializePostSaleFinancialEvent(event: Prisma.FinancialEventGetPayload<
     id: event.id,
     type: event.eventType,
     title:
-      event.eventType === 'sale_canceled_admin'
-        ? 'Cancelamento administrativo'
-        : 'Troca/devolucao administrativa',
+      event.eventType === 'sale_refund' ? 'Devolução financeira confirmada'
+        : event.eventType === 'sale_return_admin' ? 'Troca/devolucao administrativa'
+        : 'Cancelamento administrativo',
     amountCents: event.amountCents,
     paymentMethod: friendlyPaymentMethod(event.paymentType),
-    notes: safeMetadataReason(event.metadata),
+    notes: safeMetadataReason(event.metadata) ?? safeMetadataReason(asRecord(asRecord(asRecord(event.metadata).input).refund) as Prisma.JsonObject),
     createdAt: event.createdAt.toISOString(),
   };
 }
@@ -2113,6 +2127,8 @@ function saleStatusLabel(status: string) {
 
 function cashEventTitle(type: string) {
   const normalized = type.toLowerCase();
+  if (normalized === 'sale_refund') return 'Devolução em dinheiro';
+  if (normalized === 'audited_cash_adjustment') return 'Ajuste de caixa auditado';
   if (normalized === 'recebimento_fiado') return 'Recebimento de fiado';
   if (normalized === 'estorno_recebimento_fiado') return 'Estorno de recebimento de fiado';
   if (normalized === 'fiado_conflict_credit') return 'Recebimento destinado a haver';
