@@ -101,6 +101,9 @@ export class FiadoReversalService {
           await confirmedFiadoBalance(tx, companyId, sale.id, sale.totalAmountCents) === null) {
         throw new AppError('Estorno exige um recebimento integralmente vinculado.', 409, 'FIADO_REVERSAL_REVIEW_REQUIRED');
       }
+      if (input.refundedAmountCents != null && input.refundedAmountCents !== payment.amountCents) {
+        throw new AppError('O comprovante diverge do valor do recebimento.', 422, 'FIADO_REFUND_AMOUNT_MISMATCH');
+      }
       const refund = assessRefund(context, input, payment.paymentMethod, origin, destination);
       if (!refund.method) {
         return preservePendingRefund(tx, context, sale.id, movement.cashSessionId, request, refund.pendingReason);

@@ -4,13 +4,18 @@ import type { AppContext } from '../app/app-context.types';
 
 type Tx = Prisma.TransactionClient;
 
-export async function lockAccount(tx: Tx, companyId: string, customerUuid: string) {
+export async function findLockedAccount(tx: Tx, companyId: string, customerUuid: string) {
   await tx.$queryRaw`SELECT id FROM "CustomerCreditAccount"
     WHERE "companyId" = ${companyId} AND "customerLocalUuid" = ${customerUuid} FOR UPDATE`;
   const account = await tx.customerCreditAccount.findUnique({
     where: {companyId_customerLocalUuid: {companyId, customerLocalUuid: customerUuid}},
   });
-  if (!account || account.state !== 'ACTIVE' || !account.initializedAt) {
+  return account?.state === 'ACTIVE' && account.initializedAt ? account : null;
+}
+
+export async function lockAccount(tx: Tx, companyId: string, customerUuid: string) {
+  const account = await findLockedAccount(tx, companyId, customerUuid);
+  if (!account) {
     throw new AppError('Haver exige abertura central conferida.', 409, 'CREDIT_ACCOUNT_UNVERIFIED');
   }
   return account;

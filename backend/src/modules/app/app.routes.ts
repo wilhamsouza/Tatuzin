@@ -1,3 +1,4 @@
+import { ManagedSaleCancellationService, managedSaleCancellationSchema } from '../sales/managed-sale-cancellation.service';
 import { conflictCreditReversalSchema, reverseConflictCredit } from '../fiado/fiado-conflict-credit';
 import { requireFinancialReview } from '../cash/cash-financial-review';
 import { FiadoReversalService, fiadoReversalSchema, fiadoCancellationSchema } from '../fiado/fiado-reversal.service';
@@ -125,6 +126,12 @@ appRouter.post('/cash/sessions/:uuid/closure-requests/:requestId/close-exception
 
 const fiadoConflicts = new FiadoConflictService();
 const fiadoReversals = new FiadoReversalService();
+const managedSaleCancellation = new ManagedSaleCancellationService();
+
+appRouter.post('/cash/sales/:uuid/cancel', requireAppContext, validateBody(managedSaleCancellationSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await managedSaleCancellation.cancel(request.appContext!, cashBusinessId(request.params.uuid), request.body));
+  }));
 
 appRouter.post('/cash/fiado-sales/:uuid/cancel', requireAppContext, validateBody(fiadoCancellationSchema),
   asyncHandler(async (request, response) => {

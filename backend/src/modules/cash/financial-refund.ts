@@ -11,6 +11,7 @@ export const refundSchema = z.object({
   reason: z.string().trim().min(8).max(500),
   refundReference: z.string().trim().min(1).max(180).optional(),
   refundConfirmed: z.boolean(),
+  refundedAmountCents: z.number().int().positive().max(2147483647).optional(),
   refundMethod: z.enum(['dinheiro', 'pix', 'cartao']).optional(),
   refundCashSessionUuid: z.string().uuid().optional(),
 }).strict().superRefine((input, ctx) => {

@@ -217,6 +217,13 @@ export class StockMaterializer {
       return remoteIdentityIssue;
     }
 
+    const sale = await this.saleMaterializer.findSale(input);
+    if (sale) {
+      await input.tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${input.context.company.id} AND id = ${sale.id} FOR UPDATE`;
+      const current = await input.tx.sale.findUniqueOrThrow({where: {id: sale.id}, select: {status: true}});
+      if (current.status === 'canceled') return {outcome: 'conflict', code: 'SALE_STOCK_ALREADY_CANCELED',
+        message: 'A venda foi cancelada antes da baixa de estoque.'};
+    }
     const targetResolution = await this.resolveDeductionStockTarget(input);
     if (!targetResolution.ok) {
       return targetResolution.result;
@@ -227,7 +234,6 @@ export class StockMaterializer {
       return this.stockUnavailable(quantityMil, target.stockMil);
     }
 
-    const sale = await this.saleMaterializer.findSale(input);
     const created = await input.tx.stockDeduction.create({
       data: {
         companyId: input.context.company.id,

@@ -323,6 +323,41 @@ for (const method of ['dinheiro', 'pix', 'cartao'] as const) {
   });
 }
 
+test('cancelamento pago mantém a venda e separa devolução e estoque comprovados', async () => {
+  const owner = await withSession(await actor());
+  const cashier = await withSession(await actor(owner.companyId, 'CASHIER'));
+  const outsider = await withSession(await actor());
+  const companyId = owner.companyId;
+  const cash = await call(cashier, 'POST', '/app/cash/sessions/open', {requestId: randomUUID(), openingBalanceCents: 1000});
+  assert.equal((await movement(cashier, cash.session.uuid, 4500)).accepted.length, 1);
+  const sale = await prisma.sale.findFirstOrThrow({where: {companyId}});
+  const product = await prisma.product.create({data: {companyId, localUuid: randomUUID(),
+    name: 'Produto devolvido', salePriceCents: 4500, stockMil: 3000}});
+  const deduction = await prisma.stockDeduction.create({data: {companyId, saleId: sale.id, productId: product.id,
+    localUuid: randomUUID(), quantityMil: 1000}});
+  const path = `/app/cash/sales/${sale.localUuid}/cancel`;
+  const payload = {
+    disposition: {kind: 'RETURNED', evidenceReference: 'recebido-de-volta', items: [{deductionId: deduction.id, quantityMil: 1000}]},
+    refund: {requestId: randomUUID(), reason: 'Venda devolvida com verificação dos itens',
+      refundConfirmed: false},
+  };
+  assert.equal((await call(owner, 'POST', path, payload)).status, 'PENDING');
+  assert.equal((await prisma.product.findUniqueOrThrow({where: {id: product.id}})).stockMil, 3000);
+  const completed = {...payload, refund: {...payload.refund, refundConfirmed: true, refundMethod: 'pix',
+    refundReference: 'devolucao-confirmada', refundedAmountCents: 4500}};
+  await call(cashier, 'POST', path, completed, 403);
+  await call(outsider, 'POST', path, completed, 404);
+  const replay = await Promise.all([call(owner, 'POST', path, completed), call(owner, 'POST', path, completed)]);
+  assert.deepEqual(replay[0], replay[1]);
+  assert.equal(replay[0].status, 'canceled');
+  assert.equal((await prisma.sale.findUniqueOrThrow({where: {id: sale.id}})).status, 'canceled');
+  const events = await prisma.financialEvent.findMany({where: {companyId, saleId: sale.id}});
+  assert.deepEqual(events.map(event => event.eventType).sort(), ['financial_refund_pending', 'sale_cancellation', 'sale_payment', 'sale_refund']);
+  assert.equal(await prisma.cashEvent.count({where: {companyId, eventType: 'sale_refund'}}), 0);
+  assert.equal((await prisma.product.findUniqueOrThrow({where: {id: product.id}})).stockMil, 4000);
+  assert.equal(await prisma.inventoryMovement.count({where: {companyId, productId: product.id, type: 'SALE_RETURN'}}), 1);
+});
+
 test('cancelamento conciliado serializa com recebimento e preserva o resultado escolhido', async () => {
   const f = await financialFixture();
   const cancel = `/app/cash/fiado-sales/${f.saleUuid}/cancel`;
