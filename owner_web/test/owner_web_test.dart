@@ -33,6 +33,7 @@ import 'package:tatuzin_owner_web/src/features/legal/presentation/privacy_policy
 import 'package:tatuzin_owner_web/src/features/products/presentation/owner_products_page.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_cash_report_page.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_legacy_cash_review.dart';
+import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_managed_cancellation_dialog.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_reports_page.dart';
 import 'package:tatuzin_owner_web/src/features/sales/presentation/owner_sales_page.dart';
 import 'package:tatuzin_owner_web/src/features/settings/presentation/owner_settings_page.dart';
@@ -90,6 +91,67 @@ void main() {
       'countedBalanceCents': 12345,
     });
     expect(refreshed, isTrue);
+  });
+
+  testWidgets('cancelamento envia somente a quantidade devolvida comprovada', (
+    tester,
+  ) async {
+    final service = _LegacyCashRecordingService();
+    tester.view.physicalSize = const Size(900, 940);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<String>(
+                context: context,
+                builder: (_) => OwnerManagedCancellationDialog(
+                  service: service,
+                  saleId: 'sale-1',
+                  requestId: 'a41da465-42df-4e44-a445-4b22445392a2',
+                ),
+              ),
+              child: const Text('Abrir cancelamento'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Abrir cancelamento'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Justificativa'),
+      'Conferência com devolução parcial',
+    );
+    await tester.tap(find.text('Conferi a devolução de mercadorias'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Quantidade devolvida'),
+      '0,500',
+    );
+    await tester.enterText(
+      find.widgetWithText(
+        TextFormField,
+        'Referência da conferência de mercadorias',
+      ),
+      'Comprovante 1',
+    );
+    await tester.tap(find.text('Registrar'));
+    await tester.pumpAndSettle();
+    expect(service.sale, 'sale-1');
+    expect(service.input?['disposition'], {
+      'kind': 'RETURNED',
+      'evidenceReference': 'Comprovante 1',
+      'items': [
+        {'deductionId': 'baixa-1', 'quantityMil': 500},
+      ],
+    });
+    expect(service.input?['refund']['refundConfirmed'], false);
   });
 
   for (final variant in [
@@ -2011,7 +2073,33 @@ class _LegacyCashRecordingService extends OwnerApiService {
       );
 
   String? session;
+  String? sale;
   Map<String, dynamic>? input;
+
+  @override
+  Future<Map<String, dynamic>> previewManagedCancellation(
+    String saleId,
+  ) async => {
+    'refundAmountCents': 4500,
+    'items': [
+      {
+        'id': 'baixa-1',
+        'quantityMil': 1000,
+        'product': {'name': 'Produto de teste'},
+      },
+    ],
+    'destinations': [],
+  };
+
+  @override
+  Future<Map<String, dynamic>> cancelManagedSale(
+    String saleId,
+    Map<String, dynamic> input,
+  ) async {
+    sale = saleId;
+    this.input = input;
+    return {'status': 'PENDING'};
+  }
 
   @override
   Future<Map<String, dynamic>> reviewLegacyCash(

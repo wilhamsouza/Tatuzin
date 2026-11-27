@@ -28,6 +28,7 @@ class _OwnerManagedCancellationDialogState
   final _stockEvidence = TextEditingController();
   final _refundEvidence = TextEditingController();
   final _inventory = <String>{};
+  final _returnQuantities = <String, int>{};
   String? _method;
   String? _destination;
   String? _error;
@@ -74,7 +75,11 @@ class _OwnerManagedCancellationDialogState
           if (items.isNotEmpty)
             'items': [
               for (final item in items)
-                {'deductionId': item['id'], 'quantityMil': item['quantityMil']},
+                {
+                  'deductionId': item['id'],
+                  'quantityMil':
+                      _returnQuantities[item['id']] ?? item['quantityMil'],
+                },
             ],
         },
         'refund': {
@@ -149,14 +154,14 @@ class _OwnerManagedCancellationDialogState
                             : (value) =>
                                   setState(() => _confirmedStock = value),
                       ),
-                      for (final item in data['items'] as List)
+                      for (final item in data['items'] as List) ...[
                         CheckboxListTile(
                           value: _inventory.contains(item['id']),
                           title: Text(
                             "${item['product']?['name'] ?? 'Produto'} • ${OwnerFormatters.quantityFromMil(item['quantityMil'] as int)}",
                           ),
                           subtitle: const Text(
-                            'Quantidade integral desta baixa recebida no estoque',
+                            'Mercadoria recebida no estoque',
                           ),
                           onChanged: !_confirmedStock || _busy
                               ? null
@@ -165,9 +170,16 @@ class _OwnerManagedCancellationDialogState
                                     _inventory.add(item['id'] as String);
                                   } else {
                                     _inventory.remove(item['id']);
+                                    _returnQuantities.remove(item['id']);
                                   }
                                 }),
                         ),
+                        if (_inventory.contains(item['id']))
+                          _returnedQuantity(
+                            item['id'] as String,
+                            item['quantityMil'] as int,
+                          ),
+                      ],
                       _evidence(
                         _stockEvidence,
                         'Referência da conferência de mercadorias',
@@ -263,6 +275,32 @@ class _OwnerManagedCancellationDialogState
       );
     },
   );
+
+  Widget _returnedQuantity(String id, int soldMil) => TextFormField(
+    key: ValueKey('returned-quantity-$id'),
+    initialValue: (soldMil / 1000).toStringAsFixed(3).replaceAll('.', ','),
+    enabled: !_busy,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    decoration: const InputDecoration(labelText: 'Quantidade devolvida'),
+    validator: (value) {
+      final quantity = _parseQuantity(value ?? '');
+      return quantity == null || quantity <= 0 || quantity > soldMil
+          ? 'Informe uma quantidade positiva até o total da baixa.'
+          : null;
+    },
+    onChanged: (value) {
+      final quantity = _parseQuantity(value);
+      if (quantity != null) _returnQuantities[id] = quantity;
+    },
+  );
+
+  int? _parseQuantity(String value) {
+    final trimmed = value.trim();
+    if (!RegExp(r'^\d{1,7}([,.]\d{1,3})?$').hasMatch(trimmed)) return null;
+    final parts = trimmed.replaceAll(',', '.').split('.');
+    return int.parse(parts[0]) * 1000 +
+        (parts.length == 1 ? 0 : int.parse(parts[1].padRight(3, '0')));
+  }
 
   Widget _evidence(TextEditingController controller, String label) =>
       TextFormField(
