@@ -34,9 +34,14 @@ gradle.taskGraph.whenReady {
         if (pilotDefine != pilotBuild) {
             throw GradleException("O pacote piloto e TATUZIN_PILOT=true precisam ser usados juntos.")
         }
-        if (pilotBuild) {
-            val configuredUrl = defines["TATUZIN_API_BASE_URL"].orEmpty().trim().trimEnd('/')
-                .removeSuffix("/api")
+        val officialPilot = defines["TATUZIN_PILOT_OFFICIAL"] == "true"
+        val rawUrl = defines["TATUZIN_API_BASE_URL"].orEmpty().trim().trimEnd('/')
+        if (officialPilot) {
+            if (!pilotBuild || rawUrl != "https://api.tatuzin.com.br/api") {
+                throw GradleException("O piloto oficial exige o pacote piloto e a API oficial do Tatuzin.")
+            }
+        } else if (pilotBuild) {
+            val configuredUrl = rawUrl.removeSuffix("/api")
             val endpoint = runCatching { URI(configuredUrl) }.getOrNull()
             val host = endpoint?.host?.lowercase()?.trimEnd('.')
             val isolatedHttps = endpoint?.scheme == "https" && !host.isNullOrBlank() &&

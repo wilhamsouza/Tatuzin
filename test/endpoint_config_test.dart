@@ -25,6 +25,7 @@ void main() {
         configuredBaseUrl: url,
         isReleaseBuild: true,
         pilotBuild: true,
+        officialPilotBuild: false,
       );
       expect(
         resolve('http://127.0.0.1:45870/api/'),
@@ -36,12 +37,40 @@ void main() {
       );
       for (final url in [
         '',
+        EndpointConfig.productionApiUrl,
         'https://API.TATUZIN.COM.BR.',
         'https://app.tatuzin.com.br',
         'http://192.168.1.2:45870',
         'http://127.0.0.1:4000',
         'https://user@isolated.example.invalid',
         'https://isolated.example.invalid?host=tatuzin.com.br',
+      ]) {
+        expect(() => resolve(url), throwsStateError, reason: url);
+      }
+    });
+
+    test('piloto oficial exige opt-in e restringe o endpoint', () {
+      String resolve(String url, {bool pilotBuild = true}) =>
+          EndpointConfig.resolveBuildBaseUrl(
+            configuredBaseUrl: url,
+            isReleaseBuild: true,
+            pilotBuild: pilotBuild,
+            officialPilotBuild: true,
+          );
+      expect(
+        resolve(EndpointConfig.productionApiUrl),
+        EndpointConfig.productionBaseUrl,
+      );
+      expect(
+        () => resolve(EndpointConfig.productionApiUrl, pilotBuild: false),
+        throwsStateError,
+      );
+      for (final url in [
+        '',
+        EndpointConfig.pilotTunnelBaseUrl,
+        'https://isolated.example.invalid/api',
+        'https://api.tatuzin.com.br:444/api',
+        'https://api.tatuzin.com.br/api?foo=bar',
       ]) {
         expect(() => resolve(url), throwsStateError, reason: url);
       }

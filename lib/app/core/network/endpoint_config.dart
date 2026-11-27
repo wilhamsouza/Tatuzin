@@ -11,7 +11,11 @@ class EndpointConfig {
   static const bool _isReleaseBuild = bool.fromEnvironment('dart.vm.product');
   static const String _compileTimeBaseUrl = String.fromEnvironment(envKey);
   static const bool isPilotBuild = bool.fromEnvironment('TATUZIN_PILOT');
-  static const String pilotSessionPrefix = isPilotBuild
+  static const bool isOfficialPilotBuild = bool.fromEnvironment(
+    'TATUZIN_PILOT_OFFICIAL',
+  );
+  // The official pilot keeps the session keys used by earlier official APKs.
+  static const String pilotSessionPrefix = isPilotBuild && !isOfficialPilotBuild
       ? 'pilot.$_compileTimeBaseUrl.'
       : '';
   static const String pilotTunnelBaseUrl = 'http://127.0.0.1:45870';
@@ -76,12 +80,21 @@ class EndpointConfig {
     String configuredBaseUrl = _compileTimeBaseUrl,
     bool isReleaseBuild = _isReleaseBuild,
     bool pilotBuild = isPilotBuild,
+    bool officialPilotBuild = isOfficialPilotBuild,
     String apiVersion = defaultApiVersion,
   }) {
     final explicitBaseUrl = normalizeBaseUrl(
       configuredBaseUrl,
       apiVersion: apiVersion,
     );
+    if (officialPilotBuild) {
+      if (pilotBuild &&
+          apiVersion == defaultApiVersion &&
+          explicitBaseUrl == productionBaseUrl) {
+        return productionBaseUrl;
+      }
+      throw StateError('O piloto oficial exige a API oficial do Tatuzin.');
+    }
     if (pilotBuild) {
       final endpoint = explicitBaseUrl == null
           ? null
