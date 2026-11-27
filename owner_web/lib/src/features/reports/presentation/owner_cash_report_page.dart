@@ -10,8 +10,9 @@ import '../../../core/widgets/owner_async_view.dart';
 import '../../../core/widgets/owner_formatters.dart';
 import '../../../core/widgets/owner_management_widgets.dart';
 import 'owner_cash_workspace_section.dart';
-import 'owner_managed_cancellation_dialog.dart';
 import 'owner_fiado_conflict_dialog.dart';
+import 'owner_legacy_cash_review.dart';
+import 'owner_managed_cancellation_dialog.dart';
 
 class OwnerCashReportPage extends ConsumerStatefulWidget {
   const OwnerCashReportPage({super.key, this.query = const {}});
@@ -654,10 +655,23 @@ class _CashDetail extends ConsumerWidget {
           spacing: 20,
           runSpacing: 12,
           children: [
-            _CashFact(label: 'Responsável', value: detail.employee.name),
+            _CashFact(
+              label: detail.legacyRecovery.isEmpty
+                  ? 'Responsável'
+                  : 'Autoria original',
+              value:
+                  detail.legacyRecovery.isNotEmpty &&
+                      detail.legacyRecovery['knownOrigin'] != true
+                  ? 'Desconhecida'
+                  : detail.employee.name,
+            ),
             _CashFact(
               label: 'Dispositivo',
-              value: detail.deviceName ?? 'Não informado',
+              value:
+                  detail.legacyRecovery.isNotEmpty &&
+                      detail.legacyRecovery['knownOrigin'] != true
+                  ? 'Origem não comprovada'
+                  : detail.deviceName ?? 'Não informado',
             ),
             _CashFact(
               label: 'Abertura',
@@ -687,7 +701,19 @@ class _CashDetail extends ConsumerWidget {
           ),
         _ClosureDetails(detail: detail, pendingClosure: pendingClosure),
         const SizedBox(height: 18),
-        if (!pendingClosure) _DivergenceReview(detail: detail),
+        if (detail.legacyRecovery.isNotEmpty)
+          OwnerLegacyCashReview(
+            recovery: detail.legacyRecovery,
+            service: ref.read(ownerApiServiceProvider),
+            newRequestId: _cashRequestId,
+            onReviewed: () {
+              ref.invalidate(ownerCashSessionDetailProvider(detail.session.id));
+              ref.invalidate(ownerCashSessionsProvider);
+              ref.invalidate(ownerCashWorkspaceProvider);
+            },
+          )
+        else if (!pendingClosure)
+          _DivergenceReview(detail: detail),
         const SizedBox(height: 18),
         _SalesList(sessionId: detail.session.id, sales: detail.sales.items),
         if (detail.sales.total > detail.sales.items.length)
@@ -817,12 +843,7 @@ class _ClosureDetails extends StatelessWidget {
             ),
           if (detail.financialConflicts.isNotEmpty)
             Text(
-              'Recebimentos contestados neste caixa: ${detail.financialConflicts.length}',
-            ),
-          if (detail.legacyRecovery['status'] ==
-              'ADMINISTRATIVE_REVIEW_REQUIRED')
-            const Text(
-              'Caixa legado aberto. A recuperação exige conferência da origem e dos valores.',
+              'Pendências financeiras neste caixa: ${detail.financialConflicts.length}',
             ),
           if (detailed) ...[
             const SizedBox(height: 12),

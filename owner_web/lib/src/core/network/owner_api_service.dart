@@ -505,6 +505,14 @@ class OwnerApiService {
         as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> reviewLegacyCash(
+    String sessionUuid,
+    Map<String, dynamic> input,
+  ) => _writeMap(
+    '/app/cash/legacy-sessions/${Uri.encodeComponent(sessionUuid)}/review',
+    input,
+  );
+
   Future<OwnerCashWorkspace> getCashWorkspace() async {
     final response = await _apiClient.getJson(
       '/owner/reports/cash-workspace',

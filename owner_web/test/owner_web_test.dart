@@ -32,6 +32,7 @@ import 'package:tatuzin_owner_web/src/features/legal/presentation/data_deletion_
 import 'package:tatuzin_owner_web/src/features/legal/presentation/privacy_policy_page.dart';
 import 'package:tatuzin_owner_web/src/features/products/presentation/owner_products_page.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_cash_report_page.dart';
+import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_legacy_cash_review.dart';
 import 'package:tatuzin_owner_web/src/features/reports/presentation/owner_reports_page.dart';
 import 'package:tatuzin_owner_web/src/features/sales/presentation/owner_sales_page.dart';
 import 'package:tatuzin_owner_web/src/features/settings/presentation/owner_settings_page.dart';
@@ -42,6 +43,53 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
+  testWidgets('caixa legado registra contagem separada e evidência', (
+    tester,
+  ) async {
+    final service = _LegacyCashRecordingService();
+    var refreshed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OwnerLegacyCashReview(
+            recovery: const {
+              'status': 'ADMINISTRATIVE_REVIEW_REQUIRED',
+              'knownOrigin': false,
+              'sessionUuid': 'caixa-antigo',
+            },
+            service: service,
+            newRequestId: () => 'a41da465-42df-4e44-a445-4b22445392a2',
+            onReviewed: () => refreshed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Registrar conferência do caixa legado'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Encerrar com reconciliação pendente'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Registrar encerramento excepcional'));
+    await tester.pumpAndSettle();
+    expect(service.input, isNull);
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Conferência do caixa da manhã');
+    await tester.enterText(fields.at(1), 'Protocolo administrativo 21');
+    await tester.enterText(fields.at(2), '123,45');
+    await tester.tap(find.text('Registrar encerramento excepcional'));
+    await tester.pumpAndSettle();
+
+    expect(service.session, 'caixa-antigo');
+    expect(service.input, {
+      'requestId': 'a41da465-42df-4e44-a445-4b22445392a2',
+      'decision': 'CLOSED_WITH_PENDING_RECONCILIATION',
+      'reason': 'Conferência do caixa da manhã',
+      'evidenceReference': 'Protocolo administrativo 21',
+      'countedBalanceCents': 12345,
+    });
+    expect(refreshed, isTrue);
   });
 
   for (final variant in [
@@ -1949,6 +1997,30 @@ class _FakeHttpClient extends http.BaseClient {
       headers: response.headers,
       request: request,
     );
+  }
+}
+
+class _LegacyCashRecordingService extends OwnerApiService {
+  _LegacyCashRecordingService()
+    : super(
+        apiClient: OwnerApiClient(
+          baseUrl: 'http://localhost',
+          authStorage: OwnerAuthStorage(),
+        ),
+        authStorage: OwnerAuthStorage(),
+      );
+
+  String? session;
+  Map<String, dynamic>? input;
+
+  @override
+  Future<Map<String, dynamic>> reviewLegacyCash(
+    String sessionUuid,
+    Map<String, dynamic> input,
+  ) async {
+    session = sessionUuid;
+    this.input = input;
+    return {'id': 'review-1'};
   }
 }
 

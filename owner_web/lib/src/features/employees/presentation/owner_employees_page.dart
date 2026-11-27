@@ -27,6 +27,9 @@ const _permissions = <String>[
   'cash.open',
   'cash.close',
   'cash.withdraw',
+  'financial.cash.adjust',
+  'financial.debt.adjust',
+  'financial.credit.adjust',
   'products.read',
   'products.write',
   'stock.adjust',
@@ -1059,6 +1062,12 @@ String _permissionLabel(String permission) {
       return 'Gerenciar funcionarios';
     case 'reports.advanced':
       return 'Relatorios avancados';
+    case 'financial.cash.adjust':
+      return 'Autorizar ajuste de caixa';
+    case 'financial.debt.adjust':
+      return 'Autorizar ajuste de dívida';
+    case 'financial.credit.adjust':
+      return 'Autorizar ajuste de haver';
     case 'subscription.manage':
       return 'Gerenciar assinatura';
     case 'devices.manage':
