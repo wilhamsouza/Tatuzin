@@ -464,6 +464,7 @@ void main() {
           'drained': true,
         },
       );
+      await a.repo.refreshEmployeeWorkspace();
       final reopened = await a.repo.openSession(initialFloatCents: 2000);
       await b.repo.refreshEmployeeWorkspace();
       final closed = (await b.repo.listSessions()).firstWhere(
