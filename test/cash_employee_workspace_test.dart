@@ -16,9 +16,11 @@ import 'package:tatuzin/app/core/utils/id_generator.dart';
 import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_remote.dart';
 import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
+import 'package:tatuzin/modules/caixa/data/models/remote_cash_session_record.dart';
 import 'package:tatuzin/modules/caixa/data/sqlite_cash_repository.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_manual_movement_input.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
+import 'package:tatuzin/modules/dashboard/data/sqlite_operational_dashboard_repository.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -82,6 +84,11 @@ void main() {
         throwsA(isA<ValidationException>()),
       );
       expect(first.remote.calls, isEmpty);
+      final dashboard = SqliteOperationalDashboardRepository(app);
+      final waiting = await dashboard.fetchSnapshot();
+      expect(waiting.hasOpenCashSession, isFalse);
+      expect(waiting.cashNeedsLegacyRecovery, isTrue);
+      expect(await first.repo.hasOpenLegacySession(), isTrue);
       final switched = await device(
         cloud,
         'device-a',
@@ -105,6 +112,84 @@ void main() {
         await CashWorkspaceStore.read(db, 'cash.owner:${legacy['uuid']}'),
         isEmpty,
       );
+      final now = DateTime.now();
+      await switched.repo.upsertSessionFromRemote(
+        RemoteCashSessionRecord(
+          remoteId: 'server-legacy',
+          localUuid: legacy['uuid'] as String,
+          operatorName: null,
+          status: 'closed',
+          openedAt: DateTime.parse(legacy['aberta_em'] as String),
+          closedAt: now,
+          initialFloatCents: 9999,
+          expectedBalanceCents: 9999,
+          countedBalanceCents: null,
+          notes: null,
+          createdAt: now,
+          updatedAt: now,
+          closedWithLegacyRecovery: true,
+        ),
+      );
+      final recovered = (await switched.repo.listSessions()).single;
+      expect(recovered.id, legacyId);
+      expect(recovered.isClosed, isTrue);
+      expect(recovered.initialFloatCents, legacy['troco_inicial_centavos']);
+      expect(
+        (await dashboard.fetchSnapshot()).cashNeedsLegacyRecovery,
+        isFalse,
+      );
+      expect(await switched.repo.hasOpenLegacySession(), isFalse);
+      expect(
+        (await switched.repo.openSession(initialFloatCents: 100)).isOpen,
+        isTrue,
+      );
+    },
+  );
+
+  test('dashboard não usa o caixa aberto de outro funcionário', () async {
+    final cloud = _Cloud();
+    final a = await device(cloud, 'device');
+    await a.repo.openSession(initialFloatCents: 1000);
+    final b = await device(
+      cloud,
+      'device',
+      employee: 'employee-b',
+      sharedDatabase: a.app,
+    );
+    expect(await b.repo.getCurrentSession(), isNull);
+    final snapshot = await SqliteOperationalDashboardRepository(
+      b.app,
+    ).fetchSnapshot();
+    expect(snapshot.hasOpenCashSession, isFalse);
+    expect(snapshot.currentCashCents, 0);
+  });
+
+  test(
+    'abertura substitui ID inválido e reenvia a solicitação persistida após reinício',
+    () async {
+      final cloud = _Cloud();
+      final a = await device(cloud, 'device-a');
+      const key = 'cash.open.request:employee-a';
+      await CashWorkspaceStore.write(await a.app.database, key, {
+        'requestId': '1795823020227332-4ffdb663',
+      });
+      a.remote.loseOpenResponse = true;
+      await expectLater(
+        a.repo.openSession(initialFloatCents: 1000),
+        throwsA(isA<NetworkRequestException>()),
+      );
+      final sent = a.remote.calls.single.$2;
+      expect(sent['requestId'], matches(_uuid));
+      expect(await CashWorkspaceStore.read(await a.app.database, key), sent);
+      await a.app.close();
+      final restarted = await device(cloud, 'device-a', sharedDatabase: a.app);
+      final recovered = await restarted.repo.openSession(
+        initialFloatCents: 2000,
+      );
+      expect(restarted.remote.calls.single.$2, sent);
+      expect(recovered.initialFloatCents, 1000);
+      expect(recovered.uuid, cloud.sessions['employee-a']!['uuid']);
+      expect(await CashWorkspaceStore.read(await a.app.database, key), isEmpty);
     },
   );
 
@@ -219,6 +304,17 @@ void main() {
       );
       expect(pending.status, CashSessionStatus.pendingSync);
       expect(pending.isClosed, isFalse);
+      final dashboard = SqliteOperationalDashboardRepository(a.app);
+      final waiting = await dashboard.fetchSnapshot();
+      expect(waiting.hasOpenCashSession, isFalse);
+      expect(waiting.cashStatus, pending.status);
+      final db = await a.app.database;
+      final pendingKey = 'cash.pending:${opened.uuid}';
+      final draft = await CashWorkspaceStore.read(db, pendingKey);
+      await CashWorkspaceStore.write(db, pendingKey, {
+        ...draft,
+        'requestId': '1795823020227332-4ffdb663',
+      });
       await expectLater(
         a.repo.registerManualMovement(_supply(1)),
         throwsA(anything),
@@ -238,6 +334,12 @@ void main() {
       );
       a.remote.offline = false;
       await _sync(a);
+      expect(
+        a.remote.calls
+            .firstWhere((call) => call.$1.endsWith('/closure-requests'))
+            .$2['requestId'],
+        matches(_uuid),
+      );
       expect((await a.repo.getCurrentSession())!.isClosurePending, isTrue);
       await _sync(b);
       await _sync(a);
@@ -312,7 +414,7 @@ void main() {
       await _sync(a);
       await a.repo.prepareEmployeeWorkspaceSynchronization();
       await b.remote.post('sessions/${opened.uuid}/join', {
-        'requestId': IdGenerator.next(),
+        'requestId': IdGenerator.uuidV4(),
       });
       await a.repo.synchronizeEmployeeWorkspaceAfterDrain();
       expect(a.remote.calls.where((call) => call.$1.endsWith('/ack')), isEmpty);
@@ -362,8 +464,12 @@ void main() {
           'drained': true,
         },
       );
+      final reopened = await a.repo.openSession(initialFloatCents: 2000);
       await b.repo.refreshEmployeeWorkspace();
-      final closed = (await b.repo.listSessions()).single;
+      final closed = (await b.repo.listSessions()).firstWhere(
+        (s) => s.uuid == opened.uuid,
+      );
+      expect((await b.repo.getCurrentSession())!.uuid, reopened.uuid);
       expect(closed.isClosed, isTrue);
       expect(closed.countedBalanceCents, 1000);
       expect(closed.closingDetails!['notes'], 'Vencedora');
@@ -655,12 +761,25 @@ Future<void> _accept(
   );
 }
 
+final _uuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  caseSensitive: false,
+);
+
 class _Cloud {
+  final previous = <String, Map<String, dynamic>>{};
   _Cloud({this.blind = false});
   final bool blind;
   final sessions = <String, Map<String, dynamic>>{};
-  Map<String, dynamic> snapshot(String employee, String device) {
-    final session = sessions[employee];
+  Map<String, dynamic> snapshot(
+    String employee,
+    String device, {
+    String? sessionUuid,
+  }) {
+    final current = sessions[employee];
+    final session = sessionUuid == null || current?['uuid'] == sessionUuid
+        ? current
+        : previous[sessionUuid];
     if (session == null) {
       return {'version': 3, 'session': null, 'legacySessionsPresent': false};
     }
@@ -756,15 +875,16 @@ class _Remote implements CashWorkspaceRemote {
   final _Cloud cloud;
   final String employee, device;
   bool offline = false;
+  bool loseOpenResponse = false;
   final calls = <(String, Map<String, dynamic>)>[];
   void _online() {
     if (offline) throw const NetworkRequestException('Sem conexão.');
   }
 
   @override
-  Future<Map<String, dynamic>> read() async {
+  Future<Map<String, dynamic>> read({String? sessionUuid}) async {
     _online();
-    return cloud.snapshot(employee, device);
+    return cloud.snapshot(employee, device, sessionUuid: sessionUuid);
   }
 
   @override
@@ -774,10 +894,14 @@ class _Remote implements CashWorkspaceRemote {
   ) async {
     _online();
     calls.add((path, Map.from(body)));
+    if (!path.endsWith('/ack') && !_uuid.hasMatch('${body['requestId']}')) {
+      throw const ValidationException('requestId: Invalid UUID');
+    }
     var s = cloud.sessions[employee];
     if (path == 'sessions/open') {
       final joined = s != null && s['status'] != 'CLOSED';
       if (!joined) {
+        if (s != null) cloud.previous[s['uuid'] as String] = s;
         s = {
           'uuid': IdGenerator.next(),
           'openingBalanceCents': body['openingBalanceCents'],
@@ -795,6 +919,9 @@ class _Remote implements CashWorkspaceRemote {
         cloud.sessions[employee] = s;
       }
       (s['devices'] as Set).add(device);
+      if (loseOpenResponse) {
+        throw const NetworkRequestException('Resposta da abertura perdida.');
+      }
       return {...cloud.snapshot(employee, device), 'joinedExisting': joined};
     }
     if (s == null) throw const ValidationException('Caixa não encontrado.');

@@ -7,6 +7,7 @@ import 'package:tatuzin/app/core/session/app_session.dart';
 import 'package:tatuzin/app/core/session/app_user.dart';
 import 'package:tatuzin/app/core/session/company_context.dart';
 import 'package:tatuzin/app/core/session/session_provider.dart';
+import 'package:tatuzin/modules/caixa/data/cash_workspace_store.dart';
 import 'package:tatuzin/modules/dashboard/presentation/providers/dashboard_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,8 +63,9 @@ void main() {
         'deletado_em': null,
       });
 
+      final cashUuid = 'cash-session-${now.microsecondsSinceEpoch}';
       final openCashSessionId = await database.insert(TableNames.caixaSessoes, {
-        'uuid': 'cash-session-${now.microsecondsSinceEpoch}',
+        'uuid': cashUuid,
         'usuario_id': null,
         'aberta_em': now.toIso8601String(),
         'fechada_em': null,
@@ -75,6 +77,12 @@ void main() {
         'saldo_final_centavos': 18500,
         'status': 'aberto',
         'observacao': null,
+      });
+      await CashWorkspaceStore.write(database, 'cash.owner:$cashUuid', {
+        'version': 3,
+        'employeeId': session.user.remoteId,
+        'joined': true,
+        'joinedClientInstanceId': session.clientInstanceId,
       });
 
       await database.insert(TableNames.caixaMovimentos, {

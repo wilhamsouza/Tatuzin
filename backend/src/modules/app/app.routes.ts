@@ -195,7 +195,11 @@ appRouter.post('/cash/fiado-conflicts/:id/resolve', requireAppContext, validateB
 
 const cashBusinessId = (value: unknown) => z.string().trim().min(1).max(160).parse(value);
 const cashUuid = (value: unknown) => z.string().uuid().parse(value);
-appRouter.get('/cash/workspace', requireAppContext, asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.get(request.appContext!));}));
+appRouter.get('/cash/workspace', requireAppContext, asyncHandler(async(request,response)=>{
+  const sessionUuid = request.query.sessionUuid;
+  response.json(await cashWorkspaceService.get(request.appContext!,
+    sessionUuid === undefined ? undefined : {localUuid: cashUuid(sessionUuid)}));
+}));
 appRouter.post('/cash/sessions/open', requireAppContext, validateBody(workspaceOpenSchema), asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.open(request.appContext!,request.body));}));
 appRouter.post('/cash/sessions/:uuid/join', requireAppContext, validateBody(workspaceJoinSchema), asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.join(request.appContext!,cashUuid(request.params.uuid),request.body));}));
 appRouter.post('/cash/sessions/:uuid/closure-requests', requireAppContext, validateBody(workspaceCloseSchema), asyncHandler(async(request,response)=>{response.json(await cashWorkspaceService.requestClosure(request.appContext!,cashUuid(request.params.uuid),request.body));}));

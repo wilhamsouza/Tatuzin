@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../app/core/errors/app_exceptions.dart';
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/providers/app_data_refresh_provider.dart';
+import '../../../app/core/utils/id_generator.dart';
 import '../../produtos/presentation/providers/product_providers.dart';
 import 'confirmed_inventory_mirror.dart';
 import '../../../app/core/network/contracts/api_client_contract.dart';
@@ -15,14 +15,7 @@ import '../../../app/core/session/auth_token_storage.dart';
 import '../../../app/core/session/session_provider.dart';
 import '../../../app/core/sync/sync_providers.dart';
 
-String inventoryRequestId() {
-  final random = Random.secure();
-  final bytes = List.generate(16, (_) => random.nextInt(256));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  final s = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  return '${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-${s.substring(16, 20)}-${s.substring(20)}';
-}
+String inventoryRequestId() => IdGenerator.uuidV4();
 
 typedef InventoryJson = Map<String, dynamic>;
 InventoryJson inventoryJson(Object? value) =>

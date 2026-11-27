@@ -17,6 +17,7 @@ import '../../../../app/core/widgets/app_summary_block.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/core/theme/app_design_tokens.dart';
 import '../../../../app/core/theme/app_theme.dart';
+import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/cash_enums.dart';
 import '../../domain/entities/cash_manual_movement_input.dart';
@@ -40,6 +41,7 @@ class _CashPageState extends ConsumerState<CashPage> {
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<CashSession?>>(currentCashSessionProvider, (_, next) {
       next.whenData((session) {
+        ref.invalidate(operationalDashboardSnapshotProvider);
         if (!mounted || session == null) {
           _autoDialogSessionId = null;
           return;
@@ -65,6 +67,9 @@ class _CashPageState extends ConsumerState<CashPage> {
     final actionState = ref.watch(cashActionControllerProvider);
     final layout = context.appLayout;
     final currentSession = currentSessionAsync.valueOrNull;
+    final legacyRecovery = currentSession == null
+        ? ref.watch(cashLegacyRecoveryRequiredProvider)
+        : const AsyncData(false);
 
     return Scaffold(
       appBar: AppBar(
@@ -88,7 +93,17 @@ class _CashPageState extends ConsumerState<CashPage> {
             padding: EdgeInsets.only(right: layout.space6),
             child: Center(
               child: AppStatusBadge(
-                label: currentSession?.status.label ?? 'Fechado',
+                label:
+                    currentSession?.status.label ??
+                    (legacyRecovery.valueOrNull == true
+                        ? cashLegacyRecoveryLabel
+                        : currentSessionAsync.hasError ||
+                              legacyRecovery.hasError
+                        ? 'Indisponível'
+                        : currentSessionAsync.isLoading ||
+                              legacyRecovery.isLoading
+                        ? 'Consultando'
+                        : 'Fechado'),
                 tone: currentSession?.isOpen == true
                     ? AppStatusTone.success
                     : AppStatusTone.neutral,
@@ -141,37 +156,47 @@ class _CashPageState extends ConsumerState<CashPage> {
             ),
             const SizedBox(height: 16),
             if (_tab == 0)
-              currentSessionAsync.when(
-                data: (session) => _CurrentSessionSection(
-                  session: session,
-                  updatedAt: _resolveUpdatedAt(session, movementsAsync.value),
-                  isBusy: actionState.isLoading,
-                  onOpen: _openSession,
-                  onConfirmAutomaticOpen: session == null
-                      ? null
-                      : () => _showAutoOpenConfirmationDialog(session),
-                  onClose: session == null
-                      ? null
-                      : () => _startCloseFlow(session),
-                  onSupply: () => _registerMovement(CashMovementType.supply),
-                  onWithdraw: () => _registerMovement(CashMovementType.sangria),
-                  onCount: () => context.pushNamed(AppRouteNames.cashCount),
-                  onSelectFilter: _selectFilter,
-                ),
-                loading: () => const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 32),
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-                error: (error, _) => AppSectionCard(
-                  title: 'Falha ao carregar caixa',
-                  subtitle: error.toString(),
-                  child: FilledButton.tonal(
-                    onPressed: () =>
-                        ref.read(appDataRefreshProvider.notifier).state++,
-                    child: const Text('Tentar novamente'),
+              if (legacyRecovery.valueOrNull == true)
+                const AppStateCard(
+                  title: cashLegacyRecoveryLabel,
+                  message: cashLegacyRecoveryMessage,
+                  tone: AppStateTone.warning,
+                )
+              else if (legacyRecovery.isLoading && currentSessionAsync.hasValue)
+                const Center(child: CircularProgressIndicator())
+              else
+                currentSessionAsync.when(
+                  data: (session) => _CurrentSessionSection(
+                    session: session,
+                    updatedAt: _resolveUpdatedAt(session, movementsAsync.value),
+                    isBusy: actionState.isLoading,
+                    onOpen: _openSession,
+                    onConfirmAutomaticOpen: session == null
+                        ? null
+                        : () => _showAutoOpenConfirmationDialog(session),
+                    onClose: session == null
+                        ? null
+                        : () => _startCloseFlow(session),
+                    onSupply: () => _registerMovement(CashMovementType.supply),
+                    onWithdraw: () =>
+                        _registerMovement(CashMovementType.sangria),
+                    onCount: () => context.pushNamed(AppRouteNames.cashCount),
+                    onSelectFilter: _selectFilter,
+                  ),
+                  loading: () => const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 32),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+                  error: (error, _) => AppSectionCard(
+                    title: 'Falha ao carregar caixa',
+                    subtitle: error.toString(),
+                    child: FilledButton.tonal(
+                      onPressed: () =>
+                          ref.read(appDataRefreshProvider.notifier).state++,
+                      child: const Text('Tentar novamente'),
+                    ),
                   ),
                 ),
-              ),
             if (actionState.hasError) ...[
               SizedBox(height: layout.sectionGap),
               AppStateCard(

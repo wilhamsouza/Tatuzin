@@ -1,3 +1,5 @@
+import '../../../caixa/domain/entities/cash_enums.dart';
+
 enum OperationalDashboardMovementDirection { inflow, outflow, neutral }
 
 class OperationalDashboardRecentMovement {
@@ -27,12 +29,18 @@ class OperationalDashboardSnapshot {
     this.todaySalesCount = 0,
     this.hasOpenCashSession = false,
     this.cashNeedsConfirmation = false,
+    this.cashStatus = CashSessionStatus.closed,
+    this.cashNeedsLegacyRecovery = false,
+    this.cashBlindClosure = false,
   });
 
   final int soldTodayCents;
   final int todaySalesCount;
   final bool hasOpenCashSession;
   final bool cashNeedsConfirmation;
+  final CashSessionStatus cashStatus;
+  final bool cashNeedsLegacyRecovery;
+  final bool cashBlindClosure;
   final int currentCashCents;
   final int pendingFiadoCount;
   final int pendingFiadoCents;

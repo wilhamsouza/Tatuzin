@@ -2,6 +2,7 @@ class RemoteCashSessionRecord {
   const RemoteCashSessionRecord({
     this.openingDetails,
     this.closingDetails,
+    this.closedWithLegacyRecovery = false,
     required this.remoteId,
     required this.localUuid,
     required this.operatorName,
@@ -25,6 +26,7 @@ class RemoteCashSessionRecord {
       closingDetails: json['closingDetails'] is Map
           ? Map<String, dynamic>.from(json['closingDetails'] as Map)
           : null,
+      closedWithLegacyRecovery: json['closedWithLegacyRecovery'] == true,
       remoteId: remoteId,
       localUuid: (json['localUuid'] as String?)?.trim().isNotEmpty == true
           ? json['localUuid'] as String
@@ -48,6 +50,7 @@ class RemoteCashSessionRecord {
 
   final Map<String, dynamic>? openingDetails;
   final Map<String, dynamic>? closingDetails;
+  final bool closedWithLegacyRecovery;
   final String remoteId;
   final String localUuid;
   final String? operatorName;

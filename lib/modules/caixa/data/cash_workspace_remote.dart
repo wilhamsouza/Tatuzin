@@ -3,7 +3,7 @@ import '../../../app/core/network/contracts/api_client_contract.dart';
 import '../../../app/core/session/auth_token_storage.dart';
 
 abstract interface class CashWorkspaceRemote {
-  Future<Map<String, dynamic>> read();
+  Future<Map<String, dynamic>> read({String? sessionUuid});
   Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body);
 }
 
@@ -33,10 +33,19 @@ class ApiCashWorkspaceRemote implements CashWorkspaceRemote {
   }
 
   @override
-  Future<Map<String, dynamic>> read() async => (await api.getJson(
-    '/app/cash/workspace',
-    options: await _options(),
-  )).data;
+  Future<Map<String, dynamic>> read({String? sessionUuid}) async {
+    final options = await _options();
+    return (await api.getJson(
+      '/app/cash/workspace',
+      options: sessionUuid == null
+          ? options
+          : ApiRequestOptions(
+              headers: options.headers,
+              queryParameters: {'sessionUuid': sessionUuid},
+            ),
+    )).data;
+  }
+
   @override
   Future<Map<String, dynamic>> post(
     String path,

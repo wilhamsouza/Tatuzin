@@ -51,7 +51,7 @@ final cashRemoteDatasourceProvider = Provider<CashRemoteDatasource>((ref) {
 });
 
 final cashRepositoryProvider = Provider<CashRepository>((ref) {
-  return ref.read(localCashRepositoryProvider);
+  return ref.watch(localCashRepositoryProvider);
 });
 
 final cashEventSyncProcessorProvider = Provider<CashEventSyncProcessor>((ref) {
@@ -68,14 +68,22 @@ final currentCashOperatorNameProvider = Provider<String>((ref) {
 });
 
 final currentCashSessionProvider = FutureProvider<CashSession?>((ref) async {
-  await requireTenantBootstrapReady(ref, 'currentCashSessionProvider');
+  final repository = ref.watch(cashRepositoryProvider);
   ref.watch(appDataRefreshProvider);
+  await requireTenantBootstrapReady(ref, 'currentCashSessionProvider');
   logProviderContext(ref, 'currentCashSessionProvider');
   return runProviderGuarded(
     'currentCashSessionProvider',
-    () => ref.watch(cashRepositoryProvider).getCurrentSession(),
+    repository.getCurrentSession,
     timeout: localProviderTimeout,
   );
+});
+
+final cashLegacyRecoveryRequiredProvider = FutureProvider<bool>((ref) async {
+  final repository = ref.watch(localCashRepositoryProvider);
+  ref.watch(appDataRefreshProvider);
+  await requireTenantBootstrapReady(ref, 'cashLegacyRecoveryRequiredProvider');
+  return repository.hasOpenLegacySession();
 });
 
 final currentCashMovementsProvider = FutureProvider<List<CashMovement>>((

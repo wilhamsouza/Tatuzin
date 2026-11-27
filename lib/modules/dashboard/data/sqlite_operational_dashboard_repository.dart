@@ -1,5 +1,8 @@
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
+import '../../caixa/data/cash_database_support.dart';
+import '../../caixa/data/cash_workspace_store.dart';
+import '../../caixa/domain/entities/cash_enums.dart';
 import '../domain/entities/operational_dashboard_snapshot.dart';
 import '../domain/repositories/operational_dashboard_repository.dart';
 
@@ -31,16 +34,29 @@ class SqliteOperationalDashboardRepository
       [todayStart, tomorrowStart],
     );
 
-    final cashSessionRows = await database.rawQuery('''
-      SELECT id, saldo_final_centavos, aguardando_confirmacao_troco_inicial
-      FROM ${TableNames.caixaSessoes}
-      WHERE status = 'aberto'
-      ORDER BY aberta_em DESC
-      LIMIT 1
-    ''');
-    final currentCashSessionId = cashSessionRows.isEmpty
-        ? null
-        : cashSessionRows.first['id'] as int?;
+    final cash = await CashDatabaseSupport.getOpenSessionRow(
+      database,
+      includeUnjoined: true,
+    );
+    final currentCashSessionId = cash?['id'] as int?;
+    final employeeWorkspace = CashDatabaseSupport.isEmployeeWorkspace(
+      await CashWorkspaceStore.read(database, 'cash.employee.context'),
+    );
+    final needsLegacyRecovery =
+        cash == null &&
+        employeeWorkspace &&
+        await CashDatabaseSupport.hasOpenLegacySession(database);
+    final workspace = cash == null
+        ? <String, dynamic>{}
+        : await CashWorkspaceStore.read(
+            database,
+            'cash.workspace:${cash['uuid']}',
+          );
+    final cashStatus = cash == null
+        ? CashSessionStatus.closed
+        : CashSessionStatusX.fromDb(
+            workspace['status'] as String? ?? cash['status'] as String,
+          );
 
     final pendingFiadoRows = await database.rawQuery('''
       SELECT
@@ -56,7 +72,9 @@ class SqliteOperationalDashboardRepository
       WHERE status IN ('draft', 'open', 'in_preparation', 'ready')
     ''');
 
-    final recentMovementRows = await database.rawQuery('''
+    final recentMovementRows = employeeWorkspace && currentCashSessionId == null
+        ? <Map<String, Object?>>[]
+        : await database.rawQuery('''
       SELECT
         tipo_movimento,
         valor_centavos,
@@ -71,13 +89,12 @@ class SqliteOperationalDashboardRepository
     return OperationalDashboardSnapshot(
       soldTodayCents: salesRows.first['total'] as int? ?? 0,
       todaySalesCount: salesRows.first['quantidade'] as int? ?? 0,
-      hasOpenCashSession: cashSessionRows.isNotEmpty,
-      cashNeedsConfirmation:
-          cashSessionRows.isNotEmpty &&
-          cashSessionRows.first['aguardando_confirmacao_troco_inicial'] == 1,
-      currentCashCents: cashSessionRows.isEmpty
-          ? 0
-          : cashSessionRows.first['saldo_final_centavos'] as int? ?? 0,
+      hasOpenCashSession: cashStatus == CashSessionStatus.open,
+      cashStatus: cashStatus,
+      cashNeedsLegacyRecovery: needsLegacyRecovery,
+      cashBlindClosure: workspace['blindClosureEnabled'] == true,
+      cashNeedsConfirmation: cash?['aguardando_confirmacao_troco_inicial'] == 1,
+      currentCashCents: cash?['saldo_final_centavos'] as int? ?? 0,
       pendingFiadoCount: pendingFiadoRows.first['quantidade'] as int? ?? 0,
       pendingFiadoCents: pendingFiadoRows.first['total_aberto'] as int? ?? 0,
       activeOperationalOrdersCount:

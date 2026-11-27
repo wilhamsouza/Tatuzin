@@ -172,53 +172,63 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         );
       }
     }
-    // A pre-V3 session has no trustworthy employee identity. Never replace
-    // it with a new cloud session merely because a different user signed in.
-    final legacyCandidates = await db.query(
-      TableNames.caixaSessoes,
-      columns: ['uuid'],
-      where:
-          "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
-      whereArgs: [CashSessionStatus.open.dbValue],
-    );
-    for (final row in legacyCandidates) {
-      final uuid = row['uuid'] as String;
-      final owner = await CashWorkspaceStore.read(db, 'cash.owner:$uuid');
-      if (owner['version'] != 3) {
-        throw const ValidationException(
-          'Existe um caixa antigo aberto neste aparelho. É necessária uma recuperação administrativa antes de abrir outro caixa.',
-        );
-      }
+    if (await CashDatabaseSupport.hasOpenLegacySession(db)) {
+      throw const ValidationException(cashLegacyRecoveryMessage);
     }
     final employee = _operationalContext.currentRemoteUserId!;
-    final draft = await CashWorkspaceStore.read(
-      db,
-      'cash.open.request:$employee',
-    );
-    final requestId = draft['requestId'] as String? ?? IdGenerator.next();
-    await CashWorkspaceStore.write(db, 'cash.open.request:$employee', {
-      'requestId': requestId,
-    });
-    final response = await _workspaceRemote!.post('sessions/open', {
-      'requestId': requestId,
+    final requestKey = 'cash.open.request:$employee';
+    final opening = {
       'openingBalanceCents': initialFloatCents,
       if (count != null) 'denominations': count.breakdown,
       if (count != null) 'coinsCents': count.coinsCents,
+    };
+    final body = await db.transaction((txn) async {
+      await _assertEmployeeContext(txn);
+      final draft = await CashWorkspaceStore.read(txn, requestKey);
+      if (IdGenerator.isUuid(draft['requestId']) &&
+          draft.containsKey('openingBalanceCents')) {
+        return draft;
+      }
+      final body = <String, dynamic>{
+        'requestId': IdGenerator.isUuid(draft['requestId'])
+            ? draft['requestId']
+            : IdGenerator.uuidV4(),
+        ...opening,
+      };
+      await CashWorkspaceStore.write(txn, requestKey, body);
+      return body;
     });
-    await CashWorkspaceStore.write(db, 'cash.open.result:$employee', {
-      'joinedExisting':
-          response['joinedExisting'] == true ||
-          (response['session'] is Map &&
-              (response['session'] as Map)['openingBalanceCents'] !=
-                  initialFloatCents),
-    });
+    final Map<String, dynamic> response;
+    try {
+      response = await _workspaceRemote!.post('sessions/open', body);
+    } on NetworkRequestException catch (error) {
+      if (error.cause == 422) {
+        await db.transaction((txn) async {
+          final draft = await CashWorkspaceStore.read(txn, requestKey);
+          if (draft['requestId'] == body['requestId']) {
+            await CashWorkspaceStore.write(txn, requestKey, {});
+          }
+        });
+      }
+      rethrow;
+    }
     final session = await applyEmployeeWorkspace(response);
     if (session == null) {
       throw const ValidationException(
         'A nuvem não retornou o caixa do funcionário.',
       );
     }
-    await CashWorkspaceStore.write(db, 'cash.open.request:$employee', {});
+    await db.transaction((txn) async {
+      await _assertEmployeeContext(txn);
+      final draft = await CashWorkspaceStore.read(txn, requestKey);
+      if (draft['requestId'] != body['requestId']) return;
+      await CashWorkspaceStore.write(txn, 'cash.open.result:$employee', {
+        'joinedExisting':
+            response['joinedExisting'] == true ||
+            session.initialFloatCents != initialFloatCents,
+      });
+      await CashWorkspaceStore.write(txn, requestKey, {});
+    });
     return session;
   }
 
@@ -234,12 +244,42 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         'O caixa recebido pertence a outro funcionário.',
       );
     }
+    if (value is Map) {
+      final db = await _appDatabase.database;
+      await _assertEmployeeContext(db);
+      final cached = await CashDatabaseSupport.getOpenSessionRows(
+        db,
+        includeUnjoined: true,
+      );
+      for (final row in cached) {
+        final uuid = row['uuid'] as String;
+        if (uuid == value['uuid']) continue;
+        // Another device may have closed and reopened between local pulls.
+        // Fetch the original closure so local counts can be reconciled safely.
+        final previous = await _workspaceRemote.read(sessionUuid: uuid);
+        final earlier = previous['session'];
+        if (earlier is Map && earlier['uuid'] == uuid) {
+          await applyEmployeeWorkspace(previous);
+        }
+      }
+    }
     if (joinIfNeeded && value is Map && value['status'] == 'OPEN') {
       if (value['currentDeviceJoined'] != true) {
-        response = await _workspaceRemote.post(
-          'sessions/${value['uuid']}/join',
-          {'requestId': IdGenerator.next()},
-        );
+        final uuid = value['uuid'] as String;
+        final db = await _appDatabase.database;
+        final key =
+            'cash.join.request:$uuid:${_operationalContext.session.clientInstanceId}';
+        final requestId = await db.transaction((txn) async {
+          final saved = await CashWorkspaceStore.read(txn, key);
+          final existing = saved['requestId'];
+          if (IdGenerator.isUuid(existing)) return existing as String;
+          final id = IdGenerator.uuidV4();
+          await CashWorkspaceStore.write(txn, key, {'requestId': id});
+          return id;
+        });
+        response = await _workspaceRemote.post('sessions/$uuid/join', {
+          'requestId': requestId,
+        });
       }
     }
     return applyEmployeeWorkspace(response);
@@ -267,6 +307,17 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     return db.transaction((txn) async {
       await _assertEmployeeContext(txn);
       final existing = await _findSessionRowByUuid(txn, uuid);
+      final savedWorkspace = await CashWorkspaceStore.read(
+        txn,
+        'cash.workspace:$uuid',
+      );
+      if (existing != null &&
+          ((_isClosedWorkspace(savedWorkspace['status']) &&
+                  !_isClosedWorkspace(server['status'])) ||
+              (savedWorkspace['revision'] as int? ?? 0) >
+                  (server['revision'] as int? ?? 0))) {
+        return _mapSession(await _loadSessionRow(txn, existing['id'] as int));
+      }
       final pending = await CashWorkspaceStore.read(txn, 'cash.pending:$uuid');
       var status = server['status'] as String;
       final request = server['closureRequest'] is Map
@@ -479,7 +530,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           (reason == null || reason.trim().isEmpty)) {
         throw const ValidationException('Informe o motivo da conferência.');
       }
-      final requestId = IdGenerator.next();
+      final requestId = IdGenerator.uuidV4();
       final pending = {
         'requestId': requestId,
         'expectedRevision': current.revision,
@@ -534,7 +585,17 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     final row = await CashDatabaseSupport.getOpenSessionRow(db);
     if (row == null) return;
     final uuid = row['uuid'] as String;
-    var pending = await CashWorkspaceStore.read(db, 'cash.pending:$uuid');
+    final pendingKey = 'cash.pending:$uuid';
+    var pending = await db.transaction((txn) async {
+      final saved = await CashWorkspaceStore.read(txn, pendingKey);
+      if (saved['status'] == 'LOCAL_PENDING' &&
+          saved['sent'] != true &&
+          !IdGenerator.isUuid(saved['requestId'])) {
+        saved['requestId'] = IdGenerator.uuidV4();
+        await CashWorkspaceStore.write(txn, pendingKey, saved);
+      }
+      return saved;
+    });
     var workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     if (pending['status'] == 'LOCAL_PENDING' && pending['sent'] != true) {
       final body = <String, dynamic>{

@@ -1,5 +1,9 @@
 enum CashSessionStatus { open, pendingSync, reviewRequired, closed }
 
+const cashLegacyRecoveryLabel = 'Caixa legado em recuperação';
+const cashLegacyRecoveryMessage =
+    'Existe um caixa antigo aberto neste aparelho. É necessária uma recuperação administrativa antes de abrir outro caixa.';
+
 extension CashSessionStatusX on CashSessionStatus {
   String get dbValue => this == CashSessionStatus.closed ? 'fechado' : 'aberto';
   String get label => switch (this) {
@@ -9,7 +13,9 @@ extension CashSessionStatusX on CashSessionStatus {
     CashSessionStatus.closed => 'Fechado',
   };
   static CashSessionStatus fromDb(String value) => switch (value) {
-    'fechado' || 'CLOSED' => CashSessionStatus.closed,
+    'fechado' ||
+    'CLOSED' ||
+    'CLOSED_WITH_PENDING_RECONCILIATION' => CashSessionStatus.closed,
     'PENDING_SYNC' => CashSessionStatus.pendingSync,
     'REVIEW_REQUIRED' => CashSessionStatus.reviewRequired,
     _ => CashSessionStatus.open,

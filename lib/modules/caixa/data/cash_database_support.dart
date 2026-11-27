@@ -13,19 +13,46 @@ import '../../vendas/domain/entities/sale_enums.dart';
 abstract final class CashDatabaseSupport {
   static const String cashEventFeatureKey = 'cash_events';
 
+  static bool isEmployeeWorkspace(Map<String, dynamic> context) =>
+      context['employeeId'] is String && context['version'] == 3;
+
+  static Future<List<Map<String, Object?>>> _openSessionRows(
+    DatabaseExecutor db,
+  ) => db.query(
+    TableNames.caixaSessoes,
+    where:
+        "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
+    whereArgs: [CashSessionStatus.open.dbValue],
+    orderBy: 'aberta_em DESC, id DESC',
+  );
+
+  static Future<bool> hasOpenLegacySession(DatabaseExecutor db) async {
+    for (final row in await _openSessionRows(db)) {
+      final owner = await CashWorkspaceStore.read(
+        db,
+        'cash.owner:${row['uuid']}',
+      );
+      if (owner['version'] != 3) return true;
+    }
+    return false;
+  }
+
   static Future<Map<String, Object?>?> getOpenSessionRow(
+    DatabaseExecutor db, {
+    bool includeUnjoined = false,
+  }) async => (await getOpenSessionRows(
+    db,
+    includeUnjoined: includeUnjoined,
+  )).firstOrNull;
+
+  static Future<List<Map<String, Object?>>> getOpenSessionRows(
     DatabaseExecutor db, {
     bool includeUnjoined = false,
   }) async {
     final context = await CashWorkspaceStore.read(db, 'cash.employee.context');
-    final rows = await db.query(
-      TableNames.caixaSessoes,
-      where:
-          "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
-      whereArgs: [CashSessionStatus.open.dbValue],
-      orderBy: 'aberta_em DESC',
-    );
-    if (context['employeeId'] is String && context['version'] == 3) {
+    final rows = await _openSessionRows(db);
+    if (isEmployeeWorkspace(context)) {
+      final matching = <Map<String, Object?>>[];
       for (final row in rows) {
         final owner = await CashWorkspaceStore.read(
           db,
@@ -37,12 +64,12 @@ abstract final class CashDatabaseSupport {
                 (owner['joined'] == true &&
                     owner['joinedClientInstanceId'] ==
                         context['clientInstanceId']))) {
-          return row;
+          matching.add(row);
         }
       }
-      return null;
+      return matching;
     }
-    return rows.isEmpty ? null : rows.first;
+    return rows;
   }
 
   static Future<void> ensureMovementAllowed(

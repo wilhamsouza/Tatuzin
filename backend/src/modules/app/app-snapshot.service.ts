@@ -1,6 +1,7 @@
 import { prisma } from '../../database/prisma';
 import { canViewSensitiveProductData } from '../products/product-access';
 import { ProductsService } from '../products/products.service';
+import { asRecord } from '../sync/materializers/payload-utils';
 import type { AppContext } from './app-context.types';
 
 const SERVER_FIRST_SNAPSHOT_FEATURES = [
@@ -175,6 +176,10 @@ export class AppSnapshotService {
             status: session.status,
             openedAt: session.openedAt?.toISOString() ?? null,
             closedAt: session.closedAt?.toISOString() ?? null,
+            closedWithLegacyRecovery:
+              session.workspaceVersion !== 3 &&
+              session.status === 'closed' &&
+              asRecord(session.payload).legacyExceptionalClosure != null,
             openingBalanceCents: session.openingBalanceCents,
             closingBalanceCents: session.closingBalanceCents,
             expectedBalanceCents: session.expectedBalanceCents,

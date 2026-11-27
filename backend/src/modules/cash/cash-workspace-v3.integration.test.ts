@@ -61,6 +61,27 @@ test('one employee cash across concurrent devices, first float only, retry no du
  const independent=await open(other,200);assert.notEqual(independent.id,first.session!.id);
  const report=await service.ownerWorkspace(a);assert.equal(report.employees.length,2);assert.equal(report.summary.totalExpectedBalanceCents,1200);
 });
+test('retrying an opening that joined a session still returns that session after close and reopen', async () => {
+ const first = await open();
+ const joiningRequest = {requestId: randomUUID(), openingBalanceCents: 5000};
+ const joined = await service.open(b, joiningRequest);
+ assert.equal(joined.session!.uuid, first.uuid);
+ assert.equal(joined.joinedExisting, true);
+ const pending = (await service.requestClosure(a, first.uuid, {
+  requestId: randomUUID(), expectedRevision: joined.session!.revision,
+  countedBalanceCents: 1000, localExpectedBalanceCents: 1000,
+ })).session!;
+ await ack(a, pending);
+ assert.equal((await ack(b, pending)).session!.status, 'CLOSED');
+ const next = await open(a, 2000);
+ const replay = await service.open(b, joiningRequest);
+ assert.equal(replay.session!.uuid, first.uuid);
+ assert.equal(replay.session!.status, 'CLOSED');
+ assert.equal((await service.get(a)).session!.uuid, next.uuid);
+ assert.equal((await service.get(a, {localUuid: first.uuid})).session!.status, 'CLOSED');
+ assert.equal((await service.get(other, {localUuid: first.uuid})).session, null);
+ await assert.rejects(service.open(b, {...joiningRequest, openingBalanceCents: 1}), {code: 'CASH_REQUEST_CONFLICT'});
+});
 test('participant and trusted employee/tenant gates apply to all V3 writes; no client total overwrite',async()=>{
  const session=await open();
  assert.equal((await push(c,session.uuid,'cashMovement',{amountCents:100,eventType:'venda',paymentMethod:'dinheiro'})).outcome,'rejected');

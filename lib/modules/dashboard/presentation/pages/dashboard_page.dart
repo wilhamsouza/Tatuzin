@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../caixa/domain/entities/cash_enums.dart';
 import '../../../../app/core/formatters/app_formatters.dart';
 import '../../../../app/core/session/auth_provider.dart';
 import '../../../../app/core/session/session_provider.dart';
@@ -299,15 +300,24 @@ class _DashboardFeedState extends ConsumerState<_DashboardFeed> {
                               if (canCash)
                                 DashboardMetric(
                                   label: 'Caixa atual',
-                                  value: snapshot.hasOpenCashSession
+                                  value: snapshot.cashNeedsLegacyRecovery
+                                      ? cashLegacyRecoveryLabel
+                                      : snapshot.cashBlindClosure
+                                      ? 'Conferência cega'
+                                      : snapshot.hasOpenCashSession
                                       ? AppFormatters.currencyFromCents(
                                           snapshot.currentCashCents,
                                         )
-                                      : 'Fechado',
-                                  caption: snapshot.cashNeedsConfirmation
+                                      : snapshot.cashStatus.label,
+                                  caption: snapshot.cashNeedsLegacyRecovery
+                                      ? 'Requer recuperação administrativa'
+                                      : snapshot.cashNeedsConfirmation
                                       ? 'Confirme o troco inicial'
                                       : snapshot.hasOpenCashSession
                                       ? 'Sessão aberta'
+                                      : snapshot.cashStatus !=
+                                            CashSessionStatus.closed
+                                      ? 'Consulte o caixa'
                                       : 'Abra para receber',
                                   icon: Icons.point_of_sale_outlined,
                                   accent: colors.info.base,
@@ -416,8 +426,10 @@ class _DashboardFeedState extends ConsumerState<_DashboardFeed> {
                     if (canCash) ...[
                       AppSectionCard(
                         title: 'Últimas movimentações',
-                        subtitle: snapshot.hasOpenCashSession
-                            ? 'Até 5 movimentos do caixa aberto.'
+                        subtitle:
+                            snapshot.cashStatus != CashSessionStatus.closed ||
+                                snapshot.hasOpenCashSession
+                            ? 'Até 5 movimentos do caixa atual.'
                             : 'Até 5 movimentos de caixa registrados neste dispositivo.',
                         trailing: TextButton(
                           onPressed: () =>

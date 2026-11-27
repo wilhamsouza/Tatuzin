@@ -86,9 +86,9 @@ function originalPolicy(session:CashSession) {
 }
 
 export class CashWorkspaceService {
- async get(context:AppContext,selectedId?:string) {
+ async get(context:AppContext,selected?:{id:string}|{localUuid:string}) {
   return prisma.$transaction(async tx=>{
-   let session=selectedId?await tx.cashSession.findFirst({where:{id:selectedId,companyId:context.company.id,userId:context.user.id,workspaceVersion:3}}):
+   let session=selected?await tx.cashSession.findFirst({where:{...selected,companyId:context.company.id,userId:context.user.id,workspaceVersion:3}}):
     await tx.cashSession.findFirst({where:{companyId:context.company.id,userId:context.user.id,workspaceVersion:3},orderBy:[{status:'desc'},{createdAt:'desc'}]});
    if(session){
     await tx.$queryRaw`SELECT "id" FROM "CashSession" WHERE "id"=${session.id} AND "companyId"=${context.company.id} FOR SHARE`;
@@ -101,30 +101,46 @@ export class CashWorkspaceService {
  async open(context:AppContext,raw:unknown) {
   permission(context,'cash.open');const input=workspaceOpenSchema.parse(raw);
   if (!validateCashV2Count(input,input.openingBalanceCents)) deny('Total da contagem de abertura invalido.','CASH_WORKSPACE_INVALID_COUNT',422);
+  const fingerprint = JSON.stringify(input);
   let id='';let joinedExisting=false;
   await prisma.$transaction(async tx=>{
    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${context.company.id}),hashtext(${context.user.id}))::text`;
    await device(tx,context);
-   const replay=await tx.cashSession.findFirst({where:{companyId:context.company.id,userId:context.user.id,workspaceVersion:3,payload:{path:['workspaceOpenRequestId'],equals:input.requestId}}});
+   const replay=await tx.cashSession.findFirst({where:{companyId:context.company.id,userId:context.user.id,workspaceVersion:3,OR:[
+    {payload:{path:['workspaceOpenRequestId'],equals:input.requestId}},
+    {payload:{path:['workspaceOpenJoins',input.requestId,'requestId'],equals:input.requestId}},
+   ]}});
    if (replay) {
-    if (asRecord(replay.payload).workspaceOpenFingerprint!==JSON.stringify(input)) deny('requestId de abertura reutilizado com outro conteudo.','CASH_REQUEST_CONFLICT',409);
+    const payload = asRecord(replay.payload);
+    const joinedRequest = asRecord(asRecord(payload.workspaceOpenJoins)[input.requestId]);
+    if ((joinedRequest.fingerprint ?? payload.workspaceOpenFingerprint)!==fingerprint) deny('requestId de abertura reutilizado com outro conteudo.','CASH_REQUEST_CONFLICT',409);
     id=replay.id;joinedExisting=true;return;
    }
    let session=await tx.cashSession.findFirst({where:{companyId:context.company.id,userId:context.user.id,workspaceVersion:3,status:'open'}});
-   if (session) {joinedExisting=true;session=await lockCashWorkspaceSession(tx,session.id,context.company.id);}
+   if (session) {
+    session=await lockCashWorkspaceSession(tx,session.id,context.company.id);
+    if (session?.status !== 'open') session = null;
+    joinedExisting = session != null;
+   }
    if (!session) {
     const company=await tx.company.findUniqueOrThrow({where:{id:context.company.id}});
     const openingDetails={version:2,countedAmountCents:input.openingBalanceCents,...(input.denominations?{denominations:input.denominations}:{}),...(input.coinsCents===undefined?{}:{coinsCents:input.coinsCents}),blindClosureEnabled:company.cashBlindClosureEnabled,policyRevision:company.cashPolicyRevision};
-    session=await tx.cashSession.create({data:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,localUuid:randomUUID(),status:'open',openedAt:new Date(),openingBalanceCents:input.openingBalanceCents,workspaceVersion:3,payload:{cashWorkspaceVersion:3,cashMetadataVersion:3,openingDetails,awaitingInitialFloatConfirmation:false,workspaceOpenRequestId:input.requestId,workspaceOpenFingerprint:JSON.stringify(input)}}});
+    session=await tx.cashSession.create({data:{companyId:context.company.id,userId:context.user.id,deviceId:context.device.id,localUuid:randomUUID(),status:'open',openedAt:new Date(),openingBalanceCents:input.openingBalanceCents,workspaceVersion:3,payload:{cashWorkspaceVersion:3,cashMetadataVersion:3,openingDetails,awaitingInitialFloatConfirmation:false,workspaceOpenRequestId:input.requestId,workspaceOpenFingerprint:fingerprint}}});
+   } else {
+    const payload = asRecord(session.payload);
+    await tx.cashSession.update({where:{id:session.id},data:{payload:{
+     ...payload,
+     workspaceOpenJoins: {...asRecord(payload.workspaceOpenJoins), [input.requestId]: {requestId: input.requestId, fingerprint}},
+    } as Prisma.InputJsonObject}});
    }
    await attach(tx,session,context);id=session.id;
   });
-  return {...await this.get(context,id),joinedExisting};
+  return {...await this.get(context,{id}),joinedExisting};
  }
  async join(context:AppContext,uuid:string,raw:unknown) {
   permission(context,'cash.open');workspaceJoinSchema.parse(raw);let id='';
   await prisma.$transaction(async tx=>{const session=await ownSession(tx,context,uuid,false);if(session.status!=='open')deny('Caixa ja concluido.','CASH_WORKSPACE_CLOSED',409);await attach(tx,session,context);id=session.id;});
-  return this.get(context,id);
+  return this.get(context,{id});
  }
  async requestClosure(context:AppContext,uuid:string,raw:unknown,reconfirmRequestId?:string) {
   permission(context,'cash.close');const input=workspaceCloseSchema.parse(raw);let id='';
@@ -150,7 +166,7 @@ export class CashWorkspaceService {
    await tx.cashClosureRequest.create({data:{companyId:context.company.id,sessionId:session.id,userId:context.user.id,requestId:input.requestId,generation,ledgerRevision:session.workspaceRevision,status:needsReview?'REVIEW_REQUIRED':'PENDING_SYNC',countedBalanceCents:input.countedBalanceCents,localExpectedBalanceCents:input.localExpectedBalanceCents??null,expectedBalanceCents:expected,differenceCents:input.countedBalanceCents-expected,reason:input.reason,notes:input.notes,originalCount:input,requestFingerprint:JSON.stringify(input)}});
    await tx.cashSession.update({where:{id:session.id},data:{workspaceClosureGeneration:generation}});
   });
-  return this.get(context,id);
+  return this.get(context,{id});
  }
  async acknowledge(context:AppContext,uuid:string,requestId:string,raw:unknown) {
   permission(context,'cash.close');const input=workspaceAckSchema.parse(raw);let id='';
@@ -184,7 +200,7 @@ export class CashWorkspaceService {
    // This lock is also acquired by every V3 operational write, preventing a final-ack/write race.
    await this.freezeClosure(tx, session, closure, expected);
   });
-  return this.get(context,id);
+  return this.get(context,{id});
  }
 
  async closeExceptionally(context: AppContext, uuid: string, closureId: string, raw: unknown) {

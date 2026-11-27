@@ -665,6 +665,9 @@ test('recuperação e fechamento excepcional de caixa legado preservam a autoria
   assert.equal(updated.openingBalanceCents,200);
   assert.equal(updated.expectedBalanceCents,215);
   assert.equal(updated.closingBalanceCents,null);
+  const snapshot = await call(f.operator, 'GET', '/app/snapshot?features=cash_sessions');
+  const recovered = snapshot.features.cash_sessions.items.find((item: any) => item.localUuid === session.localUuid);
+  assert.equal(recovered.closedWithLegacyRecovery, true);
   await call(f.owner,'POST',path,{...input,requestId:randomUUID()},409);
   const event = {eventId:randomUUID(), feature:'pdv', entity:'cashSession', operation:'update',
     entityLocalId:session.localUuid, occurredAt:f.now, payload:{uuid:session.localUuid, status:'closed',
@@ -804,6 +807,7 @@ test('real HTTP two-device employee cash waits for every participant and require
   const foreign = await actor();
   const seller = await actor(first.companyId,'SELLER');
   await call(seller,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:0},403);
+  await call(first,'POST','/app/cash/sessions/open',{requestId:'1795823020227332-4ffdb663',openingBalanceCents:5005},422);
   const opened = await call(first,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:5005,denominations:[{valueCents:5000,quantity:1}],coinsCents:5});
   const uuid = opened.session.uuid as string;
   const observed = await call(second,'GET','/app/cash/workspace');

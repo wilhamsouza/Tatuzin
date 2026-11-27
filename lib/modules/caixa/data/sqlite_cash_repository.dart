@@ -101,6 +101,12 @@ class SqliteCashRepository implements CashRepository {
     return _mapSession(await _loadSessionRow(database, row['id'] as int));
   }
 
+  Future<bool> hasOpenLegacySession() async =>
+      _usesSharedWorkspace &&
+      await CashDatabaseSupport.hasOpenLegacySession(
+        await _appDatabase.database,
+      );
+
   @override
   Future<List<CashMovement>> listCurrentSessionMovements() async {
     final database = await _appDatabase.database;
@@ -218,7 +224,28 @@ class SqliteCashRepository implements CashRepository {
           txn,
           'cash.remote:${remote.localUuid}',
         );
-        if (locallyOwnedOpening['version'] != 2 || remoteMarker.isNotEmpty) {
+        final owner = await CashWorkspaceStore.read(
+          txn,
+          'cash.owner:${remote.localUuid}',
+        );
+        if (owner['version'] != 3 &&
+            remote.closedWithLegacyRecovery &&
+            remote.status == 'closed' &&
+            remote.closedAt != null) {
+          if (existing['status'] == CashSessionStatus.open.dbValue) {
+            await txn.update(
+              TableNames.caixaSessoes,
+              {
+                'status': CashSessionStatus.closed.dbValue,
+                'fechada_em': remote.closedAt!.toIso8601String(),
+                'aguardando_confirmacao_troco_inicial': 0,
+              },
+              where: 'id = ?',
+              whereArgs: [localId],
+            );
+          }
+        } else if (owner['version'] != 3 &&
+            (locallyOwnedOpening['version'] != 2 || remoteMarker.isNotEmpty)) {
           await txn.update(
             TableNames.caixaSessoes,
             values,
