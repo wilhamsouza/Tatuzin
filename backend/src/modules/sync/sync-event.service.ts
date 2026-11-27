@@ -1346,6 +1346,16 @@ export class SyncEventService {
         return this.paymentProjection(context.company.id, event);
       case "fiadoReceipt":
         return this.fiadoReceiptProjection(context.company.id, event);
+      case "fiadoDebtAdjustment": {
+        const adjustment = await prisma.financialEvent.findFirst({where: {companyId: context.company.id,
+          id: event.entityServerId!, eventType: 'audited_debt_adjustment'}, include: {sale: {include: {fiadoNotes: true}}}});
+        const note = adjustment?.sale?.fiadoNotes[0];
+        if (!adjustment || !note || !adjustment.saleId || note.companyId !== context.company.id) return null;
+        return {companyId: context.company.id, adjustmentUuid: adjustment.localUuid, noteUuid: note.localUuid,
+          saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+          deltaCents: adjustment.amountCents, occurredAt: adjustment.createdAt.toISOString(),
+          ...await confirmedFiadoSnapshot(prisma, context.company.id, adjustment.saleId, note.originalCents)};
+      }
       case "fiadoReceiptReversal":
         return this.fiadoReversalProjection(context.company.id, event);
       case "fiadoConflictReview": {
@@ -1382,6 +1392,7 @@ export class SyncEventService {
       "fiadoNoteRecovery",
       "fiadoReceipt",
       "fiadoReceiptReversal",
+      "fiadoDebtAdjustment",
       "fiadoConflictReview",
       "fiadoSaleCancellation",
       "receipt",

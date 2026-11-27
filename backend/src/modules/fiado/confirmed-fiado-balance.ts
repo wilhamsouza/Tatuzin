@@ -25,10 +25,14 @@ export async function confirmedFiadoSnapshot(
     ), reversals AS (
       SELECT * FROM "FinancialEvent"
       WHERE "companyId" = ${companyId} AND "saleId" = ${saleId} AND "eventType" = 'fiado_payment_reversal'
+    ), adjustments AS (
+      SELECT * FROM "FinancialEvent"
+      WHERE "companyId" = ${companyId} AND "saleId" = ${saleId} AND "eventType" = 'audited_debt_adjustment'
     )
     SELECT ((SELECT COALESCE(SUM("amountCents"), 0) FROM payments)
-          + (SELECT COALESCE(SUM("amountCents"), 0) FROM reversals)) AS paid,
-      ((SELECT COUNT(*) FROM payments) + (SELECT COUNT(*) FROM reversals)) AS revision,
+          + (SELECT COALESCE(SUM("amountCents"), 0) FROM reversals)
+          - (SELECT COALESCE(SUM("amountCents"), 0) FROM adjustments)) AS paid,
+      ((SELECT COUNT(*) FROM payments) + (SELECT COUNT(*) FROM reversals) + (SELECT COUNT(*) FROM adjustments)) AS revision,
       NOT EXISTS (
         SELECT 1 FROM payments p FULL JOIN financial f ON f."localUuid" = p."localUuid"
         WHERE p.id IS NULL OR f.id IS NULL OR f."amountCents" <> p."amountCents"

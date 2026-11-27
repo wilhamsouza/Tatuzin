@@ -69,6 +69,8 @@ extension CashMovementTypeX on CashMovementType {
       case 'suprimento':
         return CashMovementType.supply;
       case 'ajuste':
+      case 'audited_cash_adjustment':
+      case 'sale_refund':
       case 'estorno_recebimento_fiado':
       case 'fiado_conflict_credit':
       case 'fiado_conflict_credit_reversal':

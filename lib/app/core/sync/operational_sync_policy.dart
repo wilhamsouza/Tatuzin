@@ -14,6 +14,7 @@ abstract final class OperationalSyncPolicy {
     'payment',
     'fiadoReceipt',
     'fiadoReceiptReversal',
+    'fiadoDebtAdjustment',
     'fiadoConflictReview',
     'fiadoSaleCancellation',
     'fiadoNoteRecovery',

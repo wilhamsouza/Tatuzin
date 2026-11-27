@@ -1,3 +1,4 @@
+import { FinancialAdjustmentsService, financialAdjustmentSchema } from '../cash/financial-adjustments.service';
 import { ManagedSaleCancellationService, managedSaleCancellationSchema } from '../sales/managed-sale-cancellation.service';
 import { conflictCreditReversalSchema, reverseConflictCredit } from '../fiado/fiado-conflict-credit';
 import { requireFinancialReview } from '../cash/cash-financial-review';
@@ -127,6 +128,12 @@ appRouter.post('/cash/sessions/:uuid/closure-requests/:requestId/close-exception
 const fiadoConflicts = new FiadoConflictService();
 const fiadoReversals = new FiadoReversalService();
 const managedSaleCancellation = new ManagedSaleCancellationService();
+const financialAdjustments = new FinancialAdjustmentsService();
+
+appRouter.post('/cash/financial-adjustments', requireAppContext, validateBody(financialAdjustmentSchema),
+  asyncHandler(async (request, response) => {
+    response.json(await financialAdjustments.append(request.appContext!, request.body));
+  }));
 
 appRouter.post('/cash/sales/:uuid/cancel', requireAppContext, validateBody(managedSaleCancellationSchema),
   asyncHandler(async (request, response) => {

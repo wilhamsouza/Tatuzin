@@ -506,6 +506,32 @@ test('pagamento de compra vincula a saída comprovada em sua empresa uma vez', a
   assert.equal((await call(f.operator, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 0);
 });
 
+test('ajustes de caixa, dívida e haver usam trilhas e permissões distintas', async () => {
+  const f = await financialFixture();
+  const path = '/app/cash/financial-adjustments';
+  const ctx = {reason: 'Correção verificada no extrato', evidenceReference: 'relatorio-1'};
+  const cash = {...ctx, requestId: randomUUID(), kind: 'cash', targetUuid: f.workspace.session.uuid, deltaCents: 1234};
+  await call(f.operator, 'POST', path, cash, 403);
+  const replay = await Promise.all([call(f.owner, 'POST', path, cash), call(f.owner, 'POST', path, cash)]);
+  assert.deepEqual(replay[0], replay[1]);
+  assert.equal((await call(f.operator, 'GET', '/app/cash/workspace')).session.expectedBalanceCents, 1234);
+  const note = await prisma.fiadoNote.findFirstOrThrow({where:{companyId: f.companyId}});
+  const debt = {...ctx, requestId: randomUUID(), kind: 'debt', targetUuid: note.localUuid, deltaCents: -500};
+  await call(f.otherTenant, 'POST', path, debt, 404);
+  await call(f.owner, 'POST', path, debt);
+  await call(f.owner, 'POST', path, {...debt, deltaCents: -501}, 409);
+  const pulled = await call(f.operator, 'GET', '/sync/pull?sinceVersion=0&features=pdv');
+  assert.equal(pulled.changes.find((item: any) => item.entity === 'fiadoDebtAdjustment').projection.confirmedOpenCents, 9500);
+  const credit = {...ctx, requestId: randomUUID(), kind: 'credit', targetUuid: f.customer.localUuid, deltaCents: 500};
+  await call(f.owner, 'POST', path, credit, 409);
+  const account = await prisma.customerCreditAccount.create({data:{
+    companyId:f.companyId, customerLocalUuid:f.customer.localUuid, state:'ACTIVE', initializedAt:new Date(), revision:1,
+  }});
+  await call(f.owner, 'POST', path, credit);
+  await call(f.owner, 'POST', path, {...credit, requestId:randomUUID(), deltaCents:-501}, 409);
+  assert.equal((await prisma.customerCreditAccount.findUniqueOrThrow({where:{id:account.id}})).balanceCents, 500);
+});
+
 test('recuperação exige a sessão original e isola os dados por empresa', async () => {
   const legacyActor = await actor();
   const origin = await withSession(legacyActor);

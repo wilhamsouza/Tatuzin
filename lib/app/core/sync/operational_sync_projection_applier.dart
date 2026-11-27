@@ -48,6 +48,7 @@ class SqliteOperationalSyncProjectionApplier
   bool handlesFiado(OperationalSyncPulledEvent change) =>
       change.entity == 'fiadoReceipt' ||
       change.entity == 'fiadoReceiptReversal' ||
+      change.entity == 'fiadoDebtAdjustment' ||
       change.entity == 'fiadoSaleCancellation' ||
       change.entity == 'fiadoNoteRecovery' ||
       (change.entity == 'sale' &&
@@ -232,6 +233,9 @@ class SqliteOperationalSyncProjectionApplier
         case 'fiadoReceipt':
           await _applyFiadoReceipt(txn, projection);
           break;
+        case 'fiadoDebtAdjustment':
+          await _applyFiadoDebtAdjustment(txn, projection);
+          break;
         case 'fiadoReceiptReversal':
           await _applyFiadoReversal(txn, projection);
           break;
@@ -246,6 +250,68 @@ class SqliteOperationalSyncProjectionApplier
           break;
       }
     });
+  }
+
+  Future<void> _applyFiadoDebtAdjustment(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final uuid = _requiredString(
+      projection['adjustmentUuid'],
+      'adjustmentUuid',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final delta = projection['deltaCents'];
+    final revision = projection['confirmedLedgerRevision'];
+    if (delta is! int ||
+        delta == 0 ||
+        revision is! int ||
+        revision <= 0 ||
+        DateTime.tryParse(occurredAt) == null ||
+        projection['confirmedOpenCents'] is! int) {
+      throw StateError('Ajuste sem saldo e vínculo comprovados.');
+    }
+    final rows = await db.rawQuery(
+      'SELECT f.id, f.cliente_id FROM ${TableNames.fiado} f '
+      'JOIN ${TableNames.vendas} v ON v.id=f.venda_id JOIN ${TableNames.clientes} c ON c.id=f.cliente_id '
+      "WHERE f.uuid=? AND v.uuid=? AND c.uuid=? AND f.status<>'cancelado'",
+      [
+        projection['noteUuid'],
+        projection['saleUuid'],
+        projection['customerUuid'],
+      ],
+    );
+    if (rows.length != 1) throw StateError('Ajuste aguarda a nota de origem.');
+    final note = rows.single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid=?',
+      whereArgs: [uuid],
+    );
+    if (prior.isEmpty) {
+      await db.insert(TableNames.fiadoLancamentos, {
+        'uuid': uuid,
+        'fiado_id': note['id'],
+        'cliente_id': note['cliente_id'],
+        'tipo_lancamento': 'ajuste',
+        'valor_centavos': -delta,
+        'data_lancamento': occurredAt,
+        'observacao': 'Ajuste administrativo confirmado.',
+        'confirmed_by_pull': 1,
+      });
+    } else if (prior.single['tipo_lancamento'] != 'ajuste' ||
+        prior.single['fiado_id'] != note['id'] ||
+        prior.single['valor_centavos'] != -delta ||
+        prior.single['confirmed_by_pull'] != 1) {
+      throw StateError('Ajuste diverge do histórico local.');
+    }
+    await refreshFiadoEstimate(
+      db,
+      note['id'] as int,
+      occurredAt,
+      central: projection['confirmedOpenCents'],
+      revision: revision,
+    );
   }
 
   Future<void> _applyFiadoReversal(
