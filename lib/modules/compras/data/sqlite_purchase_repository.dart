@@ -852,14 +852,18 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         return;
       }
 
+      final confirmedAmount = remote.payments.fold<int>(
+        0,
+        (sum, payment) => sum + payment.amountCents,
+      );
       if (purchase.finalAmountCents == remote.finalAmountCents &&
-          remote.payments.isNotEmpty) {
+          confirmedAmount == remote.paidAmountCents) {
         final locals = await txn.rawQuery(
           'SELECT p.*, e.status AS upload_status FROM ${TableNames.compraPagamentos} p '
           'LEFT JOIN ${TableNames.caixaMovimentos} m ON m.id=p.caixa_movimento_id '
           "LEFT JOIN ${TableNames.operationalSyncEvents} e ON e.entity='cashExpensePayment' AND e.entity_local_id=m.uuid "
           'WHERE p.compra_id=?',
-          [purchase.localId],
+          [purchase.purchaseId],
         );
         final byUuid = {for (final payment in locals) payment['uuid']: payment};
         final confirmed = <String>{};
@@ -877,7 +881,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         )) {
           await txn.insert(TableNames.compraPagamentos, {
             'uuid': payment.localUuid,
-            'compra_id': purchase.localId,
+            'compra_id': purchase.purchaseId,
             'valor_centavos': payment.amountCents,
             'forma_pagamento': payment.paymentMethod.dbValue,
             'data_hora': payment.paidAt.toIso8601String(),
@@ -910,7 +914,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
                   ).dbValue,
           },
           where: 'id=?',
-          whereArgs: [purchase.localId],
+          whereArgs: [purchase.purchaseId],
         );
       }
       await _syncStateSupport.markSynced(

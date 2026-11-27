@@ -26,6 +26,8 @@ import 'package:tatuzin/modules/fiado/domain/entities/fiado_payment_input.dart';
 import 'package:tatuzin/modules/vendas/data/support/sale_cash_effects_support.dart';
 import 'package:tatuzin/modules/vendas/domain/entities/sale_enums.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tatuzin/modules/compras/data/models/remote_purchase_record.dart';
+import 'package:tatuzin/modules/compras/data/sqlite_purchase_repository.dart';
 import 'package:tatuzin/modules/compras/data/support/purchase_payment_writer.dart';
 import 'package:tatuzin/modules/custos/data/sqlite_cost_repository.dart';
 import 'package:tatuzin/modules/custos/domain/repositories/cost_repository.dart';
@@ -185,6 +187,96 @@ void main() {
         )['expenseOrigin']['costUuid'],
         'cost-1',
       );
+    },
+  );
+
+  test(
+    'snapshot da compra confirma por identidade e preserva pagamento contestado',
+    () async {
+      final uuid = (await balance())['uuid'] as String;
+      await CashWorkspaceStore.write(db, 'cash.owner:$uuid', {
+        'version': 3,
+        'employeeId': 'owner',
+        'joined': true,
+      });
+      await CashWorkspaceStore.write(db, 'cash.employee.context', {
+        'version': 3,
+        'employeeId': 'owner',
+      });
+      final iso = now.toIso8601String();
+      final supplier = await db.insert(TableNames.fornecedores, {
+        'uuid': 'central-supplier',
+        'nome': 'Fornecedor',
+        'criado_em': iso,
+        'atualizado_em': iso,
+      });
+      final purchase = await db.insert(TableNames.compras, {
+        'uuid': 'central-purchase',
+        'fornecedor_id': supplier,
+        'data_compra': iso,
+        'status': 'recebida',
+        'subtotal_centavos': 1000,
+        'valor_final_centavos': 1000,
+        'valor_pendente_centavos': 1000,
+        'criado_em': iso,
+        'atualizado_em': iso,
+      });
+      await db.transaction(
+        (txn) => PurchasePaymentWriter.insertPayment(
+          txn,
+          purchaseId: purchase,
+          currentLocalUserId: null,
+          supplierName: 'Fornecedor',
+          amountCents: 700,
+          paymentMethod: PaymentMethod.pix,
+          registeredAt: now,
+          notes: null,
+        ),
+      );
+      final repository = SqlitePurchaseRepository(app, context);
+      RemotePurchaseRecord snapshot(
+        int paid,
+        List<Map<String, dynamic>> payments,
+      ) => RemotePurchaseRecord.fromJson({
+        'id': 'remote-purchase',
+        'localUuid': 'central-purchase',
+        'supplierId': 'remote-supplier',
+        'purchasedAt': iso,
+        'status': 'recebida',
+        'subtotalCents': 1000,
+        'finalAmountCents': 1000,
+        'paidAmountCents': paid,
+        'pendingAmountCents': 1000 - paid,
+        'createdAt': iso,
+        'updatedAt': iso,
+        'payments': payments,
+      });
+
+      Future<Object?> paid() async =>
+          (await db.query(TableNames.compras)).single['valor_pago_centavos'];
+      await repository.reconcileRemoteSnapshot(snapshot(0, []));
+      expect(await paid(), 700);
+
+      await db.update(TableNames.operationalSyncEvents, {
+        'status': 'conflict',
+      }, where: "entity='cashExpensePayment'");
+      await repository.reconcileRemoteSnapshot(snapshot(0, []));
+      expect(await paid(), 0);
+      expect(await db.query(TableNames.compraPagamentos), hasLength(1));
+
+      final accepted = snapshot(600, [
+        {
+          'id': 'remote-payment',
+          'localUuid': 'remote-payment-source',
+          'amountCents': 600,
+          'paymentMethod': 'pix',
+          'paidAt': iso,
+        },
+      ]);
+      await repository.reconcileRemoteSnapshot(accepted);
+      await repository.reconcileRemoteSnapshot(accepted);
+      expect(await paid(), 600);
+      expect(await db.query(TableNames.compraPagamentos), hasLength(2));
     },
   );
 
