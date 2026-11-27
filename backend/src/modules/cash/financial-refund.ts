@@ -52,7 +52,7 @@ export function assessRefund(context: AppContext, input: RefundInput, originalMe
     throw new AppError('Sem permissão para registrar saída de caixa.', 403, 'REFUND_CASH_FORBIDDEN');
   }
   if (!destination || destination.status !== 'open' || destination.workspaceVersion !== 3 ||
-      (origin?.status !== 'open' && !input.refundCashSessionUuid)) {
+      ((input.refundMethod === 'dinheiro' || origin?.status !== 'open') && !input.refundCashSessionUuid)) {
     return {pendingReason: 'REFUND_OPEN_CASH_REQUIRED'} as const;
   }
   return {method, cash: destination} as const;

@@ -157,6 +157,10 @@ appRouter.post('/cash/financial-adjustments', requireAppContext, validateBody(fi
     response.json(await financialAdjustments.append(request.appContext!, request.body));
   }));
 
+appRouter.get('/cash/sales/:uuid/cancellation', requireAppContext, asyncHandler(async (request, response) => {
+  response.json(await managedSaleCancellation.preview(request.appContext!, cashBusinessId(request.params.uuid)));
+}));
+
 appRouter.post('/cash/sales/:uuid/cancel', requireAppContext, validateBody(managedSaleCancellationSchema),
   asyncHandler(async (request, response) => {
     response.json(await managedSaleCancellation.cancel(request.appContext!, cashBusinessId(request.params.uuid), request.body));

@@ -1011,6 +1011,7 @@ class SqliteOperationalSyncProjectionApplier
         'cancelada_em':
             _saleStatus(_string(projection['status'])) == 'cancelada'
             ? (_iso(cancellation['occurredAt']) ??
+                  _iso(projection['canceledAt']) ??
                   change.materializedAt?.toIso8601String() ??
                   createdAt)
             : null,

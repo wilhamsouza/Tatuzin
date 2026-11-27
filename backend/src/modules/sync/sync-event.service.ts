@@ -1619,6 +1619,7 @@ export class SyncEventService {
         receiptNumber: true,
         cashSessionId: true,
         soldAt: true,
+        canceledAt: true,
         createdAt: true,
         customerId: true,
         customerAssignmentRevision: true,
@@ -1651,6 +1652,7 @@ export class SyncEventService {
       localUuid: note?.saleUuid ?? sale.localUuid,
       ...(note ? {materializedSaleUuid:sale.localUuid} : {}),
       status: sale.status,
+      canceledAt: sale.canceledAt?.toISOString() ?? null,
       total: {
         totalAmountCents: sale.totalAmountCents,
         totalCostCents: sale.totalCostCents,

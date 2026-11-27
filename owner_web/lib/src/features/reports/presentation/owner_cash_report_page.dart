@@ -10,6 +10,7 @@ import '../../../core/widgets/owner_async_view.dart';
 import '../../../core/widgets/owner_formatters.dart';
 import '../../../core/widgets/owner_management_widgets.dart';
 import 'owner_cash_workspace_section.dart';
+import 'owner_managed_cancellation_dialog.dart';
 import 'owner_fiado_conflict_dialog.dart';
 
 class OwnerCashReportPage extends ConsumerStatefulWidget {
@@ -1191,6 +1192,29 @@ class _SaleTile extends ConsumerWidget {
                       _showReturnDialog(context, ref, sessionId, sale),
                   icon: const Icon(Icons.assignment_return_outlined),
                   label: const Text('Registrar troca/devolucao'),
+                ),
+              if (sale.requiresOperatorApp && sale.status != 'canceled')
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final service = ref.read(ownerApiServiceProvider);
+                    final result = await showDialog<String>(
+                      context: context,
+                      builder: (_) => OwnerManagedCancellationDialog(
+                        service: service,
+                        saleId: sale.id,
+                        requestId: _cashRequestId(),
+                      ),
+                    );
+                    if (!context.mounted || result == null) return;
+                    ref.invalidate(ownerCashSessionDetailProvider(sessionId));
+                    ref.invalidate(ownerCashSessionsProvider);
+                    ref.invalidate(ownerCashWorkspaceProvider);
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(result)));
+                  },
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('Conferir cancelamento'),
                 ),
               if (sale.canCancel && !sale.requiresOperatorApp)
                 OutlinedButton.icon(

@@ -26,6 +26,31 @@ type Input = z.infer<typeof managedSaleCancellationSchema>;
 type Tx = Prisma.TransactionClient;
 
 export class ManagedSaleCancellationService {
+  async preview(context: AppContext, identity: string) {
+    requireFinancialReview(context);
+    if (!hasEmployeePermission(context.membership.permissions, 'sales.cancel')) {
+      throw new AppError('Sem permissão para cancelar a venda.', 403, 'SALE_CANCELLATION_FORBIDDEN');
+    }
+    const companyId = context.company.id;
+    const sale = await prisma.sale.findFirst({where: {companyId,
+      OR: [{id: identity}, {localUuid: identity}, {fiadoNotes: {some: {companyId, saleUuid: identity}}}]},
+      include: {fiadoNotes: true}});
+    if (!sale) throw new AppError('Venda não encontrada.', 404, 'SALE_NOT_FOUND');
+    const note = sale.fiadoNotes[0];
+    const operation = note ? `fiado-cancel:${sale.id}` : `sale-cancel:${sale.id}`;
+    const [pending, deductions, destinations, refundableAmountCents] = await Promise.all([
+      prisma.financialEvent.findUnique({where: {companyId_localUuid: {companyId, localUuid: `${operation}:request`}},
+        select: {metadata: true}}),
+      prisma.stockDeduction.findMany({where: {companyId, saleId: sale.id, productId: {not: null}},
+        select: {id: true, quantityMil: true, product: {select: {name: true}}, productVariant: {select: {sku: true}}}}),
+      prisma.cashSession.findMany({where: {companyId, status: 'open', workspaceVersion: 3},
+        select: {id: true, localUuid: true, user: {select: {name: true}}}}),
+      this.refundableAmount(prisma, companyId, sale, note?.originalCents, sale.cashSessionId ?? undefined),
+    ]);
+    return {saleStatus: sale.status, refundAmountCents: refundableAmountCents,
+      items: deductions, destinations, request: pending?.metadata ?? null};
+  }
+
   async cancel(context: AppContext, saleUuid: string, input: Input) {
     requireFinancialReview(context);
     if (!hasEmployeePermission(context.membership.permissions, 'sales.cancel') ||
@@ -35,7 +60,7 @@ export class ManagedSaleCancellationService {
     return prisma.$transaction(async tx => {
       const companyId = context.company.id;
       const candidate = await tx.sale.findFirst({where: {companyId,
-        OR: [{localUuid: saleUuid}, {fiadoNotes: {some: {companyId, saleUuid}}}]}});
+        OR: [{id: saleUuid}, {localUuid: saleUuid}, {fiadoNotes: {some: {companyId, saleUuid}}}]}});
       if (!candidate) throw new AppError('Venda não encontrada.', 404, 'SALE_NOT_FOUND');
       const {origin, destination} = await lockRefundSessions(tx, context, candidate.cashSessionId, input.refund);
       await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${companyId} AND id = ${candidate.id} FOR UPDATE`;

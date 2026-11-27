@@ -341,7 +341,19 @@ test('cancelamento pago mantém a venda e separa devolução e estoque comprovad
     refund: {requestId: randomUUID(), reason: 'Venda devolvida com verificação dos itens',
       refundConfirmed: false},
   };
+  const previewPath = `/app/cash/sales/${sale.localUuid}/cancellation`;
+  await call(cashier, 'GET', previewPath, undefined, 403);
+  await call(outsider, 'GET', previewPath, undefined, 404);
+  const before = await call(owner, 'GET', previewPath);
+  assert.equal(before.refundAmountCents, 4500);
+  assert.equal(before.items[0].id, deduction.id);
+  assert.equal(before.request, null);
   assert.equal((await call(owner, 'POST', path, payload)).status, 'PENDING');
+  const pending = await call(owner, 'GET', previewPath);
+  assert.equal(pending.request.requestId, payload.refund.requestId);
+  assert.equal((await call(owner, 'POST', path, {...payload, refund: {...payload.refund,
+    refundConfirmed: true, refundMethod: 'dinheiro', refundReference: 'recibo', refundedAmountCents: 4500}})).pendingReason,
+  'REFUND_OPEN_CASH_REQUIRED');
   assert.equal((await prisma.product.findUniqueOrThrow({where: {id: product.id}})).stockMil, 3000);
   const completed = {...payload, refund: {...payload.refund, refundConfirmed: true, refundMethod: 'pix',
     refundReference: 'devolucao-confirmada', refundedAmountCents: 4500}};

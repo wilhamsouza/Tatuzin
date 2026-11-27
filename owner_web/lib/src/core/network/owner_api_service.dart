@@ -485,6 +485,26 @@ class OwnerApiService {
     );
   }
 
+  Future<Map<String, dynamic>> previewManagedCancellation(String saleId) async {
+    return await _apiClient.getJson(
+          '/app/cash/sales/${Uri.encodeComponent(saleId)}/cancellation',
+          accessToken: await _readRequiredToken(),
+        )
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> cancelManagedSale(
+    String saleId,
+    Map<String, dynamic> input,
+  ) async {
+    return await _apiClient.postJson(
+          '/app/cash/sales/${Uri.encodeComponent(saleId)}/cancel',
+          accessToken: await _readRequiredToken(),
+          body: input,
+        )
+        as Map<String, dynamic>;
+  }
+
   Future<OwnerCashWorkspace> getCashWorkspace() async {
     final response = await _apiClient.getJson(
       '/owner/reports/cash-workspace',
