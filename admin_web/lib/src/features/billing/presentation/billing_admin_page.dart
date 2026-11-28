@@ -366,6 +366,7 @@ class _BillingFiltersState extends State<_BillingFilters> {
         SizedBox(
           width: 230,
           child: DropdownButtonFormField<bool?>(
+            isExpanded: true,
             initialValue: _hasProviderSubscription,
             decoration: const InputDecoration(labelText: 'Assinatura provider'),
             items: const [

@@ -596,7 +596,10 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: c,
-        child: MaterialApp.router(routerConfig: router),
+        child: MaterialApp.router(
+          theme: OwnerTheme.light(),
+          routerConfig: router,
+        ),
       ),
     );
     await tester.pumpAndSettle();
