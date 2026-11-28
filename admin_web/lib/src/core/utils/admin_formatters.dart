@@ -31,7 +31,10 @@ abstract final class AdminFormatters {
       value == null ? 'Nao definido' : _dateFormatter.format(value);
 
   static String formatIsoDate(String value) {
-    final parsed = DateTime.tryParse('${value.trim()}T00:00:00Z');
+    final day = RegExp(
+      r'^\d{4}-\d{2}-\d{2}(?=T| |$)',
+    ).stringMatch(value.trim());
+    final parsed = day == null ? null : DateTime.tryParse('${day}T00:00:00Z');
     if (parsed == null) {
       return value;
     }

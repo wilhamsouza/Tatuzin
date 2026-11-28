@@ -503,9 +503,7 @@ class _CashReportContent extends ConsumerWidget {
                                       ),
                                     ),
                                     DataCell(
-                                      Text(
-                                        OwnerFormatters.dateTime(item.openedAt),
-                                      ),
+                                      Text(OwnerFormatters.date(item.openedAt)),
                                     ),
                                     DataCell(Text(item.statusLabel)),
                                     DataCell(

@@ -648,7 +648,8 @@ class SqliteReportRepository implements ReportRepository {
           v.cliente_id AS customer_id,
           COUNT(*) AS sales_count,
           COALESCE(SUM(v.valor_final_centavos), 0) AS total_purchased_cents,
-          MAX(v.data_venda) AS last_purchase_at
+          strftime('%Y-%m-%dT%H:%M:%fZ',
+            MAX(${BusinessTime.sqliteOrderTime('v.data_venda')})) AS last_purchase_at
         FROM ${TableNames.vendas} v
         $salesWhere
           AND v.cliente_id IS NOT NULL

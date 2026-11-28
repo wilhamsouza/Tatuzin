@@ -8,6 +8,9 @@ abstract final class AppFormatters {
     return '$day/$month/$year';
   }
 
+  static String shortDateForInstant(DateTime instant) =>
+      shortDate(BusinessTime.inZone(instant));
+
   static String shortDateTime(DateTime value) {
     value = BusinessTime.inZone(value);
     final day = value.day.toString().padLeft(2, '0');

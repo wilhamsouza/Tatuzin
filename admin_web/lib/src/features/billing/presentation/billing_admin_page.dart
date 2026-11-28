@@ -253,7 +253,11 @@ class _BillingCompaniesTable extends StatelessWidget {
                     ),
                   ),
                   DataCell(
-                    Text(AdminFormatters.formatDate(company.nextPaymentDate)),
+                    Text(
+                      AdminFormatters.formatCalendarDate(
+                        company.nextPaymentDate,
+                      ),
+                    ),
                   ),
                   DataCell(
                     Text(company.cancelAtPeriodEnd ? 'Agendado' : 'Não'),

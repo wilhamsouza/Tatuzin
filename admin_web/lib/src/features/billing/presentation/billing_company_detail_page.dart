@@ -656,7 +656,7 @@ class _BillingStatusSection extends StatelessWidget {
             ),
             _DetailItem(
               'Próxima cobrança',
-              AdminFormatters.formatDate(billing.nextPaymentDate),
+              AdminFormatters.formatCalendarDate(billing.nextPaymentDate),
             ),
             _DetailItem(
               'Cancelamento agendado',

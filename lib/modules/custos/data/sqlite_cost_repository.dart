@@ -421,19 +421,8 @@ class SqliteCostRepository implements CostRepository {
         );
       }
 
-      final now = BusinessTime.inZone(DateTime.now());
-      final paidAt = BusinessTime.wallInstant(
-        DateTime(
-          input.paidAt.year,
-          input.paidAt.month,
-          input.paidAt.day,
-          now.hour,
-          now.minute,
-          now.second,
-          now.millisecond,
-          now.microsecond,
-        ),
-      );
+      final now = DateTime.now();
+      final paidAt = input.paidAt.toUtc();
       final amountCents = existing['valor_centavos'] as int? ?? 0;
       int? cashMovementId;
 

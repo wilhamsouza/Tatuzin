@@ -512,7 +512,7 @@ abstract final class ReportExportMapper {
           AppFormatters.quantityFromMil(item.currentStockMil),
           AppFormatters.quantityFromMil(item.minimumStockMil),
           AppFormatters.currencyFromCents(item.salePriceCents),
-          AppFormatters.shortDate(item.updatedAt),
+          AppFormatters.shortDateForInstant(item.updatedAt),
         ],
       if (mode == ReportExportMode.detailed)
         for (final row in summary.mostMovedItems)
@@ -648,7 +648,7 @@ abstract final class ReportExportMapper {
               AppFormatters.currencyFromCents(row.totalPurchasedCents),
               row.lastPurchaseAt == null
                   ? 'Sem compra recente'
-                  : AppFormatters.shortDate(row.lastPurchaseAt!),
+                  : AppFormatters.shortDateForInstant(row.lastPurchaseAt!),
             ],
           )
           .toList(growable: false),
@@ -665,7 +665,7 @@ abstract final class ReportExportMapper {
               AppFormatters.currencyFromCents(row.pendingFiadoCents),
               row.lastPurchaseAt == null
                   ? 'Sem compra recente'
-                  : AppFormatters.shortDate(row.lastPurchaseAt!),
+                  : AppFormatters.shortDateForInstant(row.lastPurchaseAt!),
             ],
           )
           .toList(growable: false),
@@ -682,7 +682,7 @@ abstract final class ReportExportMapper {
               AppFormatters.currencyFromCents(row.creditBalanceCents),
               row.lastPurchaseAt == null
                   ? 'Sem compra recente'
-                  : AppFormatters.shortDate(row.lastPurchaseAt!),
+                  : AppFormatters.shortDateForInstant(row.lastPurchaseAt!),
             ],
           )
           .toList(growable: false),
@@ -697,7 +697,7 @@ abstract final class ReportExportMapper {
               row.customerName,
               row.lastPurchaseAt == null
                   ? 'Sem compra recente'
-                  : AppFormatters.shortDate(row.lastPurchaseAt!),
+                  : AppFormatters.shortDateForInstant(row.lastPurchaseAt!),
               '${row.salesCount}',
             ],
           )
@@ -736,7 +736,7 @@ abstract final class ReportExportMapper {
           AppFormatters.currencyFromCents(row.creditBalanceCents),
           row.lastPurchaseAt == null
               ? ''
-              : AppFormatters.shortDate(row.lastPurchaseAt!),
+              : AppFormatters.shortDateForInstant(row.lastPurchaseAt!),
         ],
     ];
 
@@ -1094,7 +1094,7 @@ abstract final class ReportExportMapper {
       item.status.label,
       AppFormatters.quantityFromMil(item.currentStockMil),
       AppFormatters.quantityFromMil(item.minimumStockMil),
-      AppFormatters.shortDate(item.updatedAt),
+      AppFormatters.shortDateForInstant(item.updatedAt),
     ];
   }
 

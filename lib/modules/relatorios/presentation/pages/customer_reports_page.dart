@@ -425,7 +425,7 @@ class _CustomerSection extends StatelessWidget {
                                 Text(
                                   rows[index].lastPurchaseAt == null
                                       ? 'Sem compra recente'
-                                      : 'Ultima compra ${AppFormatters.shortDate(rows[index].lastPurchaseAt!)}',
+                                      : 'Ultima compra ${AppFormatters.shortDateForInstant(rows[index].lastPurchaseAt!)}',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
