@@ -529,7 +529,9 @@ class _DashboardProfit extends ConsumerWidget {
           ? 'Consultando…'
           : 'Indisponível',
       caption: available
-          ? 'Local • fiado proporcional ao recebido. Antes das despesas.'
+          ? overview.isRealizedProfitPartial
+                ? 'Lucro parcial · alguns itens sem custo.'
+                : 'Local • fiado proporcional ao recebido. Antes das despesas.'
           : value.isLoading
           ? 'Calculando com os custos registrados.'
           : overview?.realizedProfitUnavailableReason ??

@@ -6,6 +6,7 @@ import 'package:tatuzin/app/core/utils/payment_method_note_codec.dart';
 import 'package:tatuzin/modules/clientes/domain/entities/customer_credit_transaction.dart';
 import 'package:tatuzin/modules/relatorios/data/sqlite_report_repository.dart';
 import 'package:tatuzin/modules/relatorios/domain/entities/report_filter.dart';
+import 'package:tatuzin/modules/relatorios/domain/entities/report_period.dart';
 import 'package:tatuzin/modules/vendas/domain/entities/sale_enums.dart';
 
 void main() {
@@ -101,7 +102,7 @@ void main() {
   );
 
   test(
-    'lucro fica indisponivel quando ha custo desconhecido em venda do periodo',
+    'lucro calculável permanece visível com mistura de custos conhecidos e desconhecidos',
     () async {
       await database.update(
         TableNames.itensVenda,
@@ -112,8 +113,40 @@ void main() {
 
       final overview = await repository.fetchOverview(filter: dailyFilter);
 
+      expect(overview.isRealizedProfitAvailable, isTrue);
+      expect(overview.isRealizedProfitPartial, isTrue);
+      expect(overview.realizedProfitCents, 6537);
+      final summary = await repository.fetchSummary(
+        period: ReportPeriod.daily,
+        filter: dailyFilter,
+      );
+      expect(summary.isRealizedProfitPartial, isTrue);
+      expect(summary.realizedProfitCents, overview.realizedProfitCents);
+      final rows = await repository.fetchProfitability(filter: dailyFilter);
+      final product = rows.singleWhere((row) => row.label == 'Camiseta Basic');
+      expect(product.missingCostCount, 1);
+      expect(product.profitCents, 3500);
+      expect(product.costCents, 3500);
+    },
+  );
+
+  test(
+    'sem nenhum custo conhecido, lucratividade não trata receita como lucro',
+    () async {
+      await database.update(TableNames.itensVenda, {
+        'custo_unitario_centavos': 0,
+        'custo_total_centavos': 0,
+      });
+      final overview = await repository.fetchOverview(filter: dailyFilter);
       expect(overview.isRealizedProfitAvailable, isFalse);
-      expect(overview.realizedProfitUnavailableReason, 'Custo nao informado');
+      expect(overview.isRealizedProfitPartial, isFalse);
+      expect(overview.realizedProfitCents, 0);
+      final rows = await repository.fetchProfitability(filter: dailyFilter);
+      expect(rows, isNotEmpty);
+      expect(
+        rows.every((row) => !row.hasKnownCost && row.profitCents == 0),
+        isTrue,
+      );
     },
   );
 
@@ -157,7 +190,10 @@ void main() {
       );
 
       expect(cashOverview.isRealizedProfitAvailable, isFalse);
-      expect(cashOverview.realizedProfitUnavailableReason, 'Custo nao informado');
+      expect(
+        cashOverview.realizedProfitUnavailableReason,
+        'Custo nao informado',
+      );
       expect(pixOverview.isRealizedProfitAvailable, isTrue);
       expect(pixOverview.realizedProfitUnavailableReason, isNull);
       expect(pixOverview.realizedProfitCents, 2333);

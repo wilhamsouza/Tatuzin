@@ -25,4 +25,18 @@ class CashMovement {
   final String? description;
   final DateTime createdAt;
   final PaymentMethod? paymentMethod;
+
+  String get displayLabel {
+    final action = switch (referenceType) {
+      'compra' || 'custo' => 'Pagamento',
+      _ => type == CashMovementType.fiadoReceipt ? 'Recebimento' : type.label,
+    };
+    return switch (paymentMethod) {
+      PaymentMethod.cash => '$action em dinheiro',
+      PaymentMethod.pix => '$action via Pix',
+      PaymentMethod.card => '$action no cartão',
+      PaymentMethod.fiado => '$action no fiado',
+      null => action,
+    };
+  }
 }

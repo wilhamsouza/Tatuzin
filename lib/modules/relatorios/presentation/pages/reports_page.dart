@@ -207,17 +207,20 @@ class _ReportsHubContent extends StatelessWidget {
               ),
             ),
             ReportKpiItem(
-              label: 'Lucro liquido',
+              label: 'Lucro realizado',
               value: overview.isRealizedProfitAvailable
                   ? AppFormatters.currencyFromCents(
                       overview.realizedProfitCents,
                     )
-                  : 'Nao informado',
-              caption:
-                  overview.realizedProfitUnavailableReason ??
-                  'Lucro reconhecido no periodo',
+                  : 'Não informado',
+              caption: overview.isRealizedProfitPartial
+                  ? 'Lucro parcial · alguns itens sem custo.'
+                  : overview.realizedProfitUnavailableReason ??
+                        'Lucro reconhecido no periodo',
               delta:
                   overview.isRealizedProfitAvailable &&
+                      !overview.isRealizedProfitPartial &&
+                      !(previousOverview?.isRealizedProfitPartial ?? false) &&
                       (previousOverview?.isRealizedProfitAvailable ?? false)
                   ? ReportKpiDeltaSupport.money(
                       currentCents: overview.realizedProfitCents,

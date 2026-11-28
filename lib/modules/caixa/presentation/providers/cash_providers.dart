@@ -86,6 +86,14 @@ final cashLegacyRecoveryRequiredProvider = FutureProvider<bool>((ref) async {
   return repository.hasOpenLegacySession();
 });
 
+final cashClosurePendingReasonProvider = FutureProvider.autoDispose
+    .family<String, String>((ref, uuid) {
+      ref.watch(appDataRefreshProvider);
+      return ref
+          .watch(localCashRepositoryProvider)
+          .employeeClosurePendingReason(uuid);
+    });
+
 final currentCashMovementsProvider = FutureProvider<List<CashMovement>>((
   ref,
 ) async {

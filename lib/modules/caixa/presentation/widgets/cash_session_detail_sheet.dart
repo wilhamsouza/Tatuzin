@@ -531,7 +531,9 @@ class _MovementDetailTile extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       AppStatusBadge(
-                        label: detail.originLabel,
+                        label: movement.paymentMethod != null
+                            ? movement.displayLabel
+                            : detail.originLabel,
                         tone: amountTone,
                       ),
                       if (detail.saleStatus != null)

@@ -168,6 +168,13 @@ class _CashPageState extends ConsumerState<CashPage> {
                 currentSessionAsync.when(
                   data: (session) => _CurrentSessionSection(
                     session: session,
+                    pendingReason: session?.isClosurePending == true
+                        ? ref
+                              .watch(
+                                cashClosurePendingReasonProvider(session!.uuid),
+                              )
+                              .valueOrNull
+                        : null,
                     updatedAt: _resolveUpdatedAt(session, movementsAsync.value),
                     isBusy: actionState.isLoading,
                     onOpen: _openSession,
@@ -213,58 +220,60 @@ class _CashPageState extends ConsumerState<CashPage> {
                 subtitle:
                     'Mostrando ${visibleMovements.length} movimentações${filteredMovements.length != visibleMovements.length ? ' de ${filteredMovements.length}' : ''}.',
                 padding: const EdgeInsets.all(16),
-                child: movementsAsync.when(
-                  data: (_) {
-                    if (filteredMovements.isEmpty) {
-                      return const Text('Nenhuma movimentação encontrada.');
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: layout.space3,
+                      runSpacing: layout.space3,
                       children: [
-                        SizedBox(
-                          height: layout.quickActionHeight + 2,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: CashMovementFilter.values.length,
-                            separatorBuilder: (_, __) =>
-                                SizedBox(width: layout.space3),
-                            itemBuilder: (context, index) {
-                              final item = CashMovementFilter.values[index];
-                              return AppSelectorChip(
-                                label: item.label,
-                                count: movementCounts[item] ?? 0,
-                                selected: filter == item,
-                                tone: AppSelectorChipTone.info,
-                                onSelected: (_) => _selectFilter(item),
-                              );
-                            },
-                          ),
-                        ),
-                        SizedBox(height: layout.blockGap),
-                        for (final movement in visibleMovements) ...[
-                          _MovementTile(movement: movement),
-                          const SizedBox(height: 8),
-                        ],
-                        if (filteredMovements.length > visibleMovements.length)
-                          OutlinedButton.icon(
-                            onPressed: () =>
-                                ref
-                                        .read(
-                                          cashMovementVisibleCountProvider
-                                              .notifier,
-                                        )
-                                        .state +=
-                                    10,
-                            icon: const Icon(Icons.expand_more_rounded),
-                            label: const Text('Carregar mais'),
+                        for (final item in CashMovementFilter.values)
+                          AppSelectorChip(
+                            label: item.label,
+                            count: movementCounts[item] ?? 0,
+                            selected: filter == item,
+                            tone: AppSelectorChipTone.info,
+                            onSelected: (_) => _selectFilter(item),
                           ),
                       ],
-                    );
-                  },
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (error, _) =>
-                      Text('Falha ao carregar movimentações: $error'),
+                    ),
+                    SizedBox(height: layout.blockGap),
+                    movementsAsync.when(
+                      data: (allMovements) => filteredMovements.isEmpty
+                          ? Text(
+                              allMovements.isEmpty
+                                  ? 'Nenhuma movimentação neste caixa.'
+                                  : 'Nenhuma movimentação no filtro ${filter.label}.',
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final movement in visibleMovements) ...[
+                                  _MovementTile(movement: movement),
+                                  const SizedBox(height: 8),
+                                ],
+                                if (filteredMovements.length >
+                                    visibleMovements.length)
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        ref
+                                                .read(
+                                                  cashMovementVisibleCountProvider
+                                                      .notifier,
+                                                )
+                                                .state +=
+                                            10,
+                                    icon: const Icon(Icons.expand_more_rounded),
+                                    label: const Text('Carregar mais'),
+                                  ),
+                              ],
+                            ),
+                      loading: () =>
+                          const Center(child: CircularProgressIndicator()),
+                      error: (error, _) =>
+                          Text('Falha ao carregar movimentações: $error'),
+                    ),
+                  ],
                 ),
               ),
             SizedBox(height: layout.sectionGap),
@@ -415,6 +424,7 @@ class _CashPageState extends ConsumerState<CashPage> {
 class _CurrentSessionSection extends StatelessWidget {
   const _CurrentSessionSection({
     required this.session,
+    required this.pendingReason,
     required this.updatedAt,
     required this.isBusy,
     required this.onOpen,
@@ -427,6 +437,7 @@ class _CurrentSessionSection extends StatelessWidget {
   });
 
   final CashSession? session;
+  final String? pendingReason;
   final DateTime? updatedAt;
   final bool isBusy;
   final Future<void> Function() onOpen;
@@ -468,7 +479,8 @@ class _CurrentSessionSection extends StatelessWidget {
           title: 'Caixa atual',
           subtitle: current.awaitingInitialFloatConfirmation
               ? 'Abertura pendente de confirmação do troco inicial.'
-              : '${current.status.label} desde ${AppFormatters.shortDateTime(current.openedAt)}.',
+              : pendingReason ??
+                    '${current.status.label} desde ${AppFormatters.shortDateTime(current.openedAt)}.',
           padding: const EdgeInsets.all(16),
           trailing: current.awaitingInitialFloatConfirmation
               ? const AppStatusBadge(
@@ -937,9 +949,7 @@ class _MovementTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  movement.description?.isNotEmpty == true
-                      ? movement.description!
-                      : movement.type.label,
+                  movement.displayLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall,
@@ -948,9 +958,11 @@ class _MovementTile extends StatelessWidget {
                 Text(
                   [
                     AppFormatters.shortDateTime(movement.createdAt),
-                    if (movement.paymentMethod != null)
-                      movement.paymentMethod!.label,
+                    if (movement.description?.isNotEmpty == true)
+                      movement.description!,
                   ].join(' • '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],

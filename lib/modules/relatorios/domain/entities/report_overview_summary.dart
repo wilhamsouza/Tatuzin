@@ -11,6 +11,7 @@ class ReportOverviewSummary {
     required this.costOfGoodsSoldCents,
     required this.realizedProfitCents,
     this.isRealizedProfitAvailable = true,
+    this.isRealizedProfitPartial = false,
     this.realizedProfitUnavailableReason,
     required this.salesCount,
     required this.totalDiscountCents,
@@ -38,6 +39,7 @@ class ReportOverviewSummary {
   final int costOfGoodsSoldCents;
   final int realizedProfitCents;
   final bool isRealizedProfitAvailable;
+  final bool isRealizedProfitPartial;
   final String? realizedProfitUnavailableReason;
   final int salesCount;
   final int totalDiscountCents;

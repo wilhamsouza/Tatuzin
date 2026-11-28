@@ -347,15 +347,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         status = pending['status'] == 'REVIEW_REQUIRED'
             ? 'REVIEW_REQUIRED'
             : 'PENDING_SYNC';
-        if (server['expectedBalanceCents'] != null &&
-            pending['localExpectedBalanceCents'] !=
-                server['expectedBalanceCents']) {
-          status = 'REVIEW_REQUIRED';
-          await CashWorkspaceStore.write(txn, 'cash.pending:$uuid', {
-            ...pending,
-            'status': status,
-          });
-        }
+        // The pre-push snapshot can still omit the sales in this device's
+        // outbox. Compare the count only after those sales have been drained.
       }
       await CashWorkspaceStore.write(txn, 'cash.owner:$uuid', {
         'version': 3,
@@ -540,6 +533,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         ...requestValues,
         'status': 'LOCAL_PENDING',
         'sent': false,
+        'attempted': false,
         if (current.needsReview && prior['serverRequestId'] != null)
           'previousRequestId': prior['serverRequestId'],
         'localSnapshotToken': preview.snapshotToken,
@@ -573,6 +567,9 @@ extension CashWorkspaceOperations on SqliteCashRepository {
       'uuid': session.uuid,
       'revision': workspace['revision'],
       'generation': closure?['generation'],
+      'singleParticipant':
+          (workspace['participants'] as List?)?.length == 1 &&
+          workspace['currentDeviceJoined'] == true,
       'clientInstanceId': _operationalContext.session.clientInstanceId,
     };
   }
@@ -580,23 +577,42 @@ extension CashWorkspaceOperations on SqliteCashRepository {
   /// Called only after a successful pull and when local outbox effects drained.
   Future<void> synchronizeEmployeeWorkspaceAfterDrain() async {
     if (!_usesSharedWorkspace) return;
+    final proof = _workspaceSyncProof;
+    _workspaceSyncProof = null;
     await refreshEmployeeWorkspace();
+    if (proof == null) return;
     final db = await _appDatabase.database;
     final row = await CashDatabaseSupport.getOpenSessionRow(db);
     if (row == null) return;
     final uuid = row['uuid'] as String;
+    if (proof['uuid'] != uuid ||
+        proof['clientInstanceId'] !=
+            _operationalContext.session.clientInstanceId ||
+        (await _unresolvedWorkspaceEvents(db, uuid)).isNotEmpty)
+      return;
     final pendingKey = 'cash.pending:$uuid';
+    var workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     var pending = await db.transaction((txn) async {
       final saved = await CashWorkspaceStore.read(txn, pendingKey);
-      if (saved['status'] == 'LOCAL_PENDING' &&
-          saved['sent'] != true &&
-          !IdGenerator.isUuid(saved['requestId'])) {
+      if (saved['status'] != 'LOCAL_PENDING' || saved['sent'] == true)
+        return saved;
+      if (!IdGenerator.isUuid(saved['requestId'])) {
         saved['requestId'] = IdGenerator.uuidV4();
-        await CashWorkspaceStore.write(txn, pendingKey, saved);
+        saved['attempted'] = false;
       }
+      if (saved['attempted'] == false &&
+          proof['singleParticipant'] == true &&
+          (workspace['participants'] as List?)?.length == 1 &&
+          saved['localExpectedBalanceCents'] != null &&
+          saved['localExpectedBalanceCents'] ==
+              workspace['expectedBalanceCents']) {
+        saved['expectedRevision'] = workspace['revision'];
+      }
+      saved['attempted'] = true;
+      await CashWorkspaceStore.write(txn, pendingKey, saved);
       return saved;
     });
-    var workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
+    Object? submittedRequestId;
     if (pending['status'] == 'LOCAL_PENDING' && pending['sent'] != true) {
       final body = <String, dynamic>{
         for (final key in [
@@ -616,17 +632,22 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           ? 'sessions/$uuid/closure-requests'
           : 'sessions/$uuid/closure-requests/$previous/reconfirm';
       await applyEmployeeWorkspace(await _workspaceRemote!.post(path, body));
+      submittedRequestId = body['requestId'];
       pending = await CashWorkspaceStore.read(db, 'cash.pending:$uuid');
       workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     }
-    final proof = _workspaceSyncProof;
-    _workspaceSyncProof = null;
-    if (proof != null &&
-        proof['uuid'] == uuid &&
+    final sameGeneration =
         proof['revision'] == workspace['revision'] &&
-        proof['generation'] == pending['generation'] &&
-        proof['clientInstanceId'] ==
-            _operationalContext.session.clientInstanceId &&
+        proof['generation'] == pending['generation'];
+    // A sole participant that just submitted its drained count can confirm
+    // the exact request and revision returned by the server in this batch.
+    final singleParticipantSubmission =
+        proof['singleParticipant'] == true &&
+        (workspace['participants'] as List?)?.length == 1 &&
+        workspace['currentDeviceJoined'] == true &&
+        submittedRequestId != null &&
+        submittedRequestId == pending['serverRequestId'];
+    if ((sameGeneration || singleParticipantSubmission) &&
         workspace['serverStatus'] == 'PENDING_SYNC' &&
         pending['serverRequestId'] != null &&
         (await _unresolvedWorkspaceEvents(db, uuid)).isEmpty) {
@@ -640,5 +661,39 @@ extension CashWorkspaceOperations on SqliteCashRepository {
       );
       await applyEmployeeWorkspace(response);
     }
+  }
+
+  Future<String> employeeClosurePendingReason(String uuid) async {
+    final db = await _appDatabase.database;
+    final workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
+    if (workspace['employeeId'] != _operationalContext.currentRemoteUserId) {
+      return 'Aguardando atualização da conferência.';
+    }
+    if ((workspace['financialConflicts'] as List?)?.isNotEmpty == true) {
+      return 'Há pendências financeiras deste caixa aguardando reconciliação.';
+    }
+    final unresolved = await _unresolvedWorkspaceEvents(db, uuid);
+    if (unresolved.isNotEmpty) {
+      return 'Há ${unresolved.length} movimentação(ões) deste caixa aguardando envio ou revisão na sincronização.';
+    }
+    final error = await CashWorkspaceStore.read(
+      db,
+      'cash.workspace.error:${_operationalContext.currentRemoteUserId}',
+    );
+    final message = error['message'] as String?;
+    if (message != null) return message;
+    final closure = workspace['closureRequest'] as Map?;
+    final participants = (workspace['participants'] as List?)?.whereType<Map>();
+    final awaiting = participants
+        ?.where((p) => p['lastAckGeneration'] != closure?['generation'])
+        .length;
+    if (closure != null &&
+        (participants?.length ?? 0) > 1 &&
+        (awaiting ?? 0) > 0) {
+      return 'Aguardando confirmação de $awaiting de ${participants!.length} aparelhos participantes.';
+    }
+    return closure == null
+        ? 'Conferência salva neste aparelho. Aguardando envio ao servidor.'
+        : 'Conferência recebida. Aguardando confirmação da sincronização deste caixa.';
   }
 }

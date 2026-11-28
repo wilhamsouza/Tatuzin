@@ -105,6 +105,13 @@ class _ProfitabilityRowTile extends StatelessWidget {
                         '${row.description} | ${AppFormatters.quantityFromMil(row.quantityMil)}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                    if (row.missingCostCount > 0)
+                      Text(
+                        row.hasKnownCost
+                            ? 'Lucro parcial'
+                            : 'Sem custo informado',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                   ],
                 ),
               ),
@@ -114,12 +121,18 @@ class _ProfitabilityRowTile extends StatelessWidget {
               ),
               Expanded(
                 flex: 2,
-                child: Text(AppFormatters.currencyFromCents(row.costCents)),
+                child: Text(
+                  row.hasKnownCost
+                      ? AppFormatters.currencyFromCents(row.costCents)
+                      : '—',
+                ),
               ),
               Expanded(
                 flex: 2,
                 child: Text(
-                  AppFormatters.currencyFromCents(row.profitCents),
+                  row.hasKnownCost
+                      ? AppFormatters.currencyFromCents(row.profitCents)
+                      : '—',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: row.profitCents < 0

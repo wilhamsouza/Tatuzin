@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../app/core/formatters/app_formatters.dart';
 import '../../../../app/core/providers/app_data_refresh_provider.dart';
+import '../../../../app/core/sync/sync_providers.dart';
+import '../../domain/entities/cash_enums.dart';
 import '../../domain/entities/cash_session.dart';
 import '../../domain/entities/cash_closure_preview.dart';
 import '../providers/cash_providers.dart';
@@ -139,6 +141,9 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
         );
         ref.read(appDataRefreshProvider.notifier).state++;
         if (mounted) setState(() => _closed = closed);
+        if (mounted && closed.isClosurePending) {
+          unawaited(_syncClosure());
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -152,6 +157,10 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
     }
   }
 
+  Future<void> _syncClosure() => ref
+      .read(autoSyncCoordinatorProvider)
+      .runNowIfEligible(reason: 'cash-closure');
+
   @override
   void dispose() {
     _amount.dispose();
@@ -162,7 +171,28 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
 
   @override
   Widget build(BuildContext context) {
-    final closed = _closed;
+    final submitted = _closed;
+    final closed = submitted?.workspaceVersion == 3
+        ? ref
+                  .watch(cashSessionHistoryProvider)
+                  .valueOrNull
+                  ?.where((session) => session.uuid == submitted!.uuid)
+                  .firstOrNull ??
+              submitted
+        : submitted;
+    final pending = closed?.isClosurePending == true;
+    final syncing = pending && ref.watch(syncBatchActivityProvider);
+    final sync = pending ? ref.watch(autoSyncSnapshotProvider) : null;
+    final syncResult = sync?.lastResult;
+    final failure =
+        sync?.lastFailureMessage ??
+        syncResult?.lastPullError ??
+        syncResult?.lastSnapshotError;
+    final pendingReason = pending
+        ? ref
+              .watch(cashClosurePendingReasonProvider(widget.session.uuid))
+              .valueOrNull
+        : null;
     final preview = _preview;
     final blind = widget.session.blindClosureEnabled;
     return Scaffold(
@@ -174,7 +204,7 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
                     : 'Conferir e fechar caixa')
               : closed.isClosed
               ? 'Caixa fechado'
-              : 'Fechamento pendente',
+              : closed.status.label,
         ),
       ),
       body: SafeArea(
@@ -212,8 +242,19 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
                     Text(
                       closed.isClosed
                           ? 'Caixa fechado. A conferência final foi concluída.'
-                          : 'Conferência salva. O fechamento aguarda todos os aparelhos do funcionário sincronizarem e confirmarem a mesma revisão. Abra o app em cada aparelho participante e sincronize até concluir. Se o saldo mudar, será necessário revisar a contagem e o motivo.',
+                          : closed.needsReview
+                          ? 'O saldo ou a revisão do caixa mudou. Volte ao caixa para revisar a conferência.'
+                          : syncing
+                          ? 'Sincronizando as movimentações e a conferência deste caixa…'
+                          : failure ??
+                                pendingReason ??
+                                'Verificando a conferência salva neste aparelho…',
                     ),
+                    if (pending && !syncing)
+                      TextButton(
+                        onPressed: _syncClosure,
+                        child: const Text('Sincronizar fechamento'),
+                      ),
                     const SizedBox(height: 16),
                     if (closed.isClosed)
                       Text(

@@ -1,5 +1,7 @@
 import 'package:tatuzin/modules/caixa/domain/entities/cash_closure_preview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tatuzin/app/core/app_context/app_operational_context.dart';
 import 'package:tatuzin/app/core/config/app_environment.dart';
@@ -20,6 +22,8 @@ import 'package:tatuzin/modules/caixa/data/models/remote_cash_session_record.dar
 import 'package:tatuzin/modules/caixa/data/sqlite_cash_repository.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_manual_movement_input.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
+import 'package:tatuzin/modules/caixa/presentation/pages/cash_closing_page.dart';
+import 'package:tatuzin/modules/caixa/presentation/providers/cash_providers.dart';
 import 'package:tatuzin/modules/dashboard/data/sqlite_operational_dashboard_repository.dart';
 
 void main() {
@@ -190,6 +194,119 @@ void main() {
       expect(recovered.initialFloatCents, 1000);
       expect(recovered.uuid, cloud.sessions['employee-a']!['uuid']);
       expect(await CashWorkspaceStore.read(await a.app.database, key), isEmpty);
+    },
+  );
+
+  test(
+    'um participante fecha e reabre após um único lote sincronizado',
+    () async {
+      final cloud = _Cloud();
+      final a = await device(cloud, 'device-a');
+      final opened = await a.repo.openSession(initialFloatCents: 5000);
+      await a.repo.registerManualMovement(_supply(2500));
+      await a.repo.commitClosure(
+        preview: await a.repo.prepareClosure(opened.uuid),
+        countedBalanceCents: 7500,
+      );
+      await _sync(a);
+      expect(
+        a.remote.calls.where((call) => call.$1.endsWith('/closure-requests')),
+        isEmpty,
+      );
+      expect(
+        await a.repo.employeeClosurePendingReason(opened.uuid),
+        contains('aguardando envio'),
+      );
+      final pending = await a.queue.listPending(
+        limit: 10,
+        retryOnly: false,
+        ignoreRetryBackoff: true,
+      );
+      await a.repo.prepareEmployeeWorkspaceSynchronization();
+      await _accept(a, pending.single, cloud);
+      await a.repo.synchronizeEmployeeWorkspaceAfterDrain();
+      expect(await a.repo.getCurrentSession(), isNull);
+      expect((await a.repo.listSessions()).single.isClosed, isTrue);
+      expect(
+        (await a.repo.openSession(initialFloatCents: 100)).uuid,
+        isNot(opened.uuid),
+      );
+    },
+  );
+
+  for (final phase in ['closure-requests', 'ack']) {
+    test(
+      'um participante recupera resposta perdida em $phase sem duplicar a conferência',
+      () async {
+        final cloud = _Cloud();
+        final a = await device(cloud, 'device-a');
+        final session = await a.repo.openSession(initialFloatCents: 5000);
+        await a.repo.commitClosure(
+          preview: await a.repo.prepareClosure(session.uuid),
+          countedBalanceCents: 5000,
+        );
+        a.remote.loseResponseAt = phase;
+        await expectLater(_sync(a), throwsA(isA<NetworkRequestException>()));
+        await a.app.close();
+        final restarted = await device(
+          cloud,
+          'device-a',
+          sharedDatabase: a.app,
+        );
+        await _sync(restarted);
+        expect((await restarted.repo.listSessions()).single.isClosed, isTrue);
+        expect(cloud.sessions['employee-a']!['generation'], 1);
+        expect(
+          restarted.remote.calls.where(
+            (call) => call.$1.endsWith('/closure-requests'),
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'a tela de conferência acompanha o fechamento confirmado pela sincronização',
+    (tester) async {
+      final a = (await tester.runAsync(() => device(_Cloud(), 'device-a')))!;
+      final pending = (await tester.runAsync(() async {
+        final opened = await a.repo.openSession(initialFloatCents: 5000);
+        return a.repo.commitClosure(
+          preview: await a.repo.prepareClosure(opened.uuid),
+          countedBalanceCents: 5000,
+        );
+      }))!;
+      var displayed = pending;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCashRepositoryProvider.overrideWithValue(a.repo),
+            cashSessionHistoryProvider.overrideWith((ref) async => [displayed]),
+            cashClosurePendingReasonProvider(
+              pending.uuid,
+            ).overrideWith((ref) async => 'Conferência salva neste aparelho.'),
+          ],
+          child: MaterialApp(home: CashClosingPage(session: pending)),
+        ),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Fechamento pendente'), findsOneWidget);
+      expect(find.text('Conferência salva neste aparelho.'), findsOneWidget);
+      displayed = (await tester.runAsync(() async {
+        await _sync(a);
+        return (await a.repo.listSessions()).single;
+      }))!;
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CashClosingPage)),
+      );
+      container.invalidate(cashSessionHistoryProvider);
+      await tester.pumpAndSettle();
+      expect(find.text('Caixa fechado'), findsOneWidget);
+      expect(find.text('Concluir'), findsOneWidget);
     },
   );
 
@@ -406,7 +523,9 @@ void main() {
       final cloud = _Cloud();
       final a = await device(cloud, 'device-a');
       final b = await device(cloud, 'device-b');
+      final c = await device(cloud, 'device-c');
       final opened = await a.repo.openSession(initialFloatCents: 1000);
+      await c.repo.getCurrentSession();
       await a.repo.commitClosure(
         preview: await a.repo.prepareClosure(opened.uuid),
         countedBalanceCents: 1000,
@@ -424,6 +543,7 @@ void main() {
         hasLength(1),
       );
       await _sync(b);
+      await _sync(c);
       expect(cloud.sessions['employee-a']!['status'], 'CLOSED');
     },
   );
@@ -877,6 +997,7 @@ class _Remote implements CashWorkspaceRemote {
   final String employee, device;
   bool offline = false;
   bool loseOpenResponse = false;
+  String? loseResponseAt;
   final calls = <(String, Map<String, dynamic>)>[];
   void _online() {
     if (offline) throw const NetworkRequestException('Sem conexão.');
@@ -947,6 +1068,8 @@ class _Remote implements CashWorkspaceRemote {
           s['closedAt'] = DateTime.now().toIso8601String();
         }
       }
+      if (loseResponseAt == 'ack')
+        throw const NetworkRequestException('Resposta da confirmação perdida.');
       return cloud.snapshot(employee, device);
     }
     if (path.endsWith('/closure-requests') || path.endsWith('/reconfirm')) {
@@ -965,6 +1088,8 @@ class _Remote implements CashWorkspaceRemote {
           'denominations': body['denominations'],
         if (body['coinsCents'] != null) 'coinsCents': body['coinsCents'],
       };
+      if (loseResponseAt == 'closure-requests')
+        throw const NetworkRequestException('Resposta da conferência perdida.');
       return cloud.snapshot(employee, device);
     }
     throw StateError('Unexpected $path');

@@ -188,6 +188,27 @@ void main() {
     },
   );
 
+  testWidgets('dashboard exibe o valor de lucro parcial com explicação', (
+    tester,
+  ) async {
+    await _pumpAuthenticatedApp(
+      tester,
+      additionalOverrides: [
+        companyOnboardingProvider.overrideWith((ref) async => null),
+        dashboardDailyOverviewProvider.overrideWith(
+          (ref) async => _dashboardOverview(partial: true),
+        ),
+      ],
+    );
+    await tester.ensureVisible(find.text('Lucro realizado'));
+    expect(
+      find.text('Lucro parcial · alguns itens sem custo.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('400,00'), findsWidgets);
+    expect(find.text('Indisponível'), findsNothing);
+  });
+
   testWidgets(
     'offline preserva métricas locais sem tratar falha de estoque como zero',
     (tester) async {
@@ -919,39 +940,40 @@ Future<void> _captureDashboard(WidgetTester tester, String name) async {
   });
 }
 
-ReportOverviewSummary _dashboardOverview({bool costsKnown = true}) =>
-    ReportOverviewSummary(
-      filter: ReportFilter(
-        start: DateTime(2026, 11, 7),
-        endExclusive: DateTime(2026, 11, 8),
-      ),
-      grossSalesCents: 152340,
-      netSalesCents: 152340,
-      totalReceivedCents: 120000,
-      costOfGoodsSoldCents: 80000,
-      realizedProfitCents: costsKnown ? 40000 : 0,
-      isRealizedProfitAvailable: costsKnown,
-      realizedProfitUnavailableReason: costsKnown
-          ? null
-          : 'Custo não informado',
-      salesCount: 12,
-      totalDiscountCents: 0,
-      totalSurchargeCents: 0,
-      pendingFiadoCents: 92750,
-      pendingFiadoCount: 4,
-      cancelledSalesCount: 0,
-      cancelledSalesCents: 0,
-      totalPurchasedCents: 0,
-      totalPurchasePaymentsCents: 0,
-      totalPurchasePendingCents: 0,
-      cashSalesReceivedCents: 120000,
-      fiadoReceiptsCents: 0,
-      totalCreditGeneratedCents: 0,
-      totalCreditUsedCents: 0,
-      totalOutstandingCreditCents: 0,
-      topCreditCustomers: const [],
-      paymentSummaries: const [],
-    );
+ReportOverviewSummary _dashboardOverview({
+  bool costsKnown = true,
+  bool partial = false,
+}) => ReportOverviewSummary(
+  filter: ReportFilter(
+    start: DateTime(2026, 11, 7),
+    endExclusive: DateTime(2026, 11, 8),
+  ),
+  grossSalesCents: 152340,
+  netSalesCents: 152340,
+  totalReceivedCents: 120000,
+  costOfGoodsSoldCents: 80000,
+  realizedProfitCents: costsKnown ? 40000 : 0,
+  isRealizedProfitAvailable: costsKnown,
+  isRealizedProfitPartial: partial,
+  realizedProfitUnavailableReason: costsKnown ? null : 'Custo não informado',
+  salesCount: 12,
+  totalDiscountCents: 0,
+  totalSurchargeCents: 0,
+  pendingFiadoCents: 92750,
+  pendingFiadoCount: 4,
+  cancelledSalesCount: 0,
+  cancelledSalesCents: 0,
+  totalPurchasedCents: 0,
+  totalPurchasePaymentsCents: 0,
+  totalPurchasePendingCents: 0,
+  cashSalesReceivedCents: 120000,
+  fiadoReceiptsCents: 0,
+  totalCreditGeneratedCents: 0,
+  totalCreditUsedCents: 0,
+  totalOutstandingCreditCents: 0,
+  topCreditCustomers: const [],
+  paymentSummaries: const [],
+);
 
 Finder _mainDrawerScrollable() {
   final drawerScrollable = find.descendant(

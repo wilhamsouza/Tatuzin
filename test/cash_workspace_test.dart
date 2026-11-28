@@ -1,4 +1,9 @@
 import 'package:tatuzin/modules/caixa/presentation/pages/cash_opening_page.dart';
+import 'package:tatuzin/modules/caixa/presentation/pages/cash_page.dart';
+import 'package:tatuzin/modules/caixa/domain/entities/cash_movement.dart';
+import 'package:tatuzin/modules/caixa/domain/entities/cash_enums.dart';
+import 'package:tatuzin/app/core/utils/payment_method_note_codec.dart';
+import 'package:tatuzin/modules/vendas/domain/entities/sale_enums.dart';
 import 'package:tatuzin/modules/caixa/domain/entities/cash_session.dart';
 import 'package:tatuzin/modules/caixa/data/cash_database_support.dart';
 import 'package:tatuzin/modules/caixa/presentation/pages/cash_count_page.dart';
@@ -28,6 +33,29 @@ import 'package:tatuzin/modules/caixa/presentation/providers/cash_providers.dart
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'movimento sincronizado com duas tags não exibe metadados de pagamento',
+    () {
+      expect(
+        PaymentMethodNoteCodec.clean(
+          '[pm:dinheiro] [pm:dinheiro] Venda do balcão',
+        ),
+        'Venda do balcão',
+      );
+      for (final method in PaymentMethod.values) {
+        final encoded =
+            '[pm:${method.dbValue}] [pm:${method.dbValue}] Comentário';
+        expect(PaymentMethodNoteCodec.parse(encoded), method);
+        expect(
+          PaymentMethodNoteCodec.withPaymentMethod(
+            encoded,
+            paymentMethod: method,
+          ),
+          '[pm:${method.dbValue}] Comentário',
+        );
+      }
+    },
+  );
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -339,6 +367,68 @@ void main() {
       expect(jsonEncode(saved), contains('Contagem física'));
     },
   );
+
+  testWidgets('Fiado vazio preserva filtros e permite voltar para vendas', (
+    tester,
+  ) async {
+    final entries = ValueNotifier(true);
+    addTearDown(entries.dispose);
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentCashSessionProvider.overrideWith((ref) async => null),
+          cashLegacyRecoveryRequiredProvider.overrideWith((ref) async => false),
+          cashSessionHistoryProvider.overrideWith((ref) async => []),
+          currentCashMovementsProvider.overrideWith(
+            (ref) async => entries.value
+                ? [
+                    CashMovement(
+                      id: 1,
+                      uuid: 'sale',
+                      sessionId: 1,
+                      type: CashMovementType.sale,
+                      referenceType: 'venda',
+                      referenceId: '1',
+                      amountCents: 100,
+                      description: 'Venda registrada',
+                      createdAt: DateTime(2026),
+                      paymentMethod: PaymentMethod.cash,
+                    ),
+                  ]
+                : [],
+          ),
+        ],
+        child: MaterialApp(theme: AppTheme.light(), home: const CashPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Movimentações'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fiado (0)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nenhuma movimentação no filtro Fiado.'), findsOneWidget);
+    expect(find.text('Vendas (1)'), findsOneWidget);
+    await tester.tap(find.text('Vendas (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Venda em dinheiro'), findsOneWidget);
+    for (final label in ['Sangria (0)', 'Suprimento (0)', 'Todos (1)']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(find.text('Fiado (0)'), findsOneWidget);
+    }
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CashPage)),
+    );
+    entries.value = false;
+    container.invalidate(currentCashMovementsProvider);
+    await tester.pumpAndSettle();
+    expect(find.text('Nenhuma movimentação neste caixa.'), findsOneWidget);
+    expect(find.text('Todos (0)'), findsOneWidget);
+    expect(find.text('Fiado (0)'), findsOneWidget);
+  });
 
   testWidgets('auto-open close requires opening count then reviews real closure', (
     tester,
