@@ -103,7 +103,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                       ? 'Consulta indisponível'
                       : '${data.products.outOfStock} produtos zerados.',
                   icon: Icons.inventory_2_outlined,
-                  accent: context.appColors.danger.base,
+                  accent: context.appColors.stockLow.base,
                   isAvailable: data.products.lowStock != null,
                   onTap: () => context.go('/products'),
                 ),
