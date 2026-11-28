@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,7 +13,9 @@ void main() {
 
   testWidgets('renderiza a tela de login administrativo', (tester) async {
     await tester.pumpWidget(
-      const ProviderScope(child: MaterialApp(home: LoginPage())),
+      ProviderScope(
+        child: MaterialApp(theme: AdminTheme.light(), home: const LoginPage()),
+      ),
     );
 
     await tester.pumpAndSettle();

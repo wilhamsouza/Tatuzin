@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,7 +45,10 @@ void main() {
 Widget _testApp(AdminApiService service) {
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: const MaterialApp(home: Scaffold(body: AuditPage())),
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: const Scaffold(body: AuditPage()),
+    ),
   );
 }
 

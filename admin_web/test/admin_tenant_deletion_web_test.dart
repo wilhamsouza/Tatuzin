@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -206,10 +207,7 @@ void main() {
       find.textContaining('TENANT_DELETION_EXECUTION_ENABLED'),
       findsOneWidget,
     );
-    expect(
-      find.textContaining('Sem botao de execucao'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Sem botao de execucao'), findsOneWidget);
   });
 
   testWidgets('quarentena exige permissao, motivo e confirmacao explicita', (
@@ -310,10 +308,19 @@ void main() {
       find.text('Progresso persistido: 2/9 categorias concluidas'),
       findsOneWidget,
     );
-    expect(find.textContaining('Concluidas: Revogacao de acessos'), findsOneWidget);
-    expect(find.textContaining('Pendentes: Exclusao de dados de sincronizacao'), findsOneWidget);
+    expect(
+      find.textContaining('Concluidas: Revogacao de acessos'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Pendentes: Exclusao de dados de sincronizacao'),
+      findsOneWidget,
+    );
     expect(find.text('Falha atual: Anonimizacao de catalogo'), findsOneWidget);
-    expect(find.textContaining('Company e preservada como tombstone'), findsOneWidget);
+    expect(
+      find.textContaining('Company e preservada como tombstone'),
+      findsOneWidget,
+    );
     expect(find.text('Excluir empresa'), findsNothing);
     expect(find.text('Executar exclusao'), findsNothing);
   });
@@ -370,8 +377,9 @@ Widget _testApp(
           (ref) async => permissions,
         ),
     ],
-    child: const MaterialApp(
-      home: Scaffold(
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: const Scaffold(
         body: Padding(padding: EdgeInsets.all(16), child: TenantDeletionPage()),
       ),
     ),
