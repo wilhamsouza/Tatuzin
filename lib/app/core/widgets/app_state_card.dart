@@ -54,7 +54,7 @@ class AppStateCard extends StatelessWidget {
                   : DecoratedBox(
                       key: ValueKey(resolvedIcon),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.86),
+                        color: colors.surface,
                         borderRadius: BorderRadius.circular(layout.radiusMd),
                       ),
                       child: Padding(

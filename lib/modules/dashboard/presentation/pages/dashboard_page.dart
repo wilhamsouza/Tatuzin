@@ -552,68 +552,37 @@ class _DashboardMovement extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final trend = ref.watch(dashboardSalesTrendProvider);
-    final theme = Theme.of(context);
-    // A contrasting feed card, using the same report widget and real series.
-    const background = Color(0xFF3C2068);
-    final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFFB998FF),
-      brightness: Brightness.dark,
-    ).copyWith(surface: background);
-    final colors = context.appColors.copyWith(
-      cardBackground: background,
-      outlineSoft: const Color(0xFF72539B),
-      interactive: context.appColors.interactive.copyWith(
-        onSurface: scheme.onSurfaceVariant,
+    return trend.when(
+      data: (points) => SalesTrendChartCard(
+        title: 'Movimento da loja',
+        emptyMessage:
+            'As vendas registradas neste dispositivo nos últimos 7 dias aparecerão aqui.',
+        subtitle:
+            'Vendas líquidas • últimos 7 dias • base local, sem consolidar outros dispositivos.',
+        points:
+            points
+                .where((p) => p.salesCount > 0 || p.netSalesCents != 0)
+                .isEmpty
+            ? const []
+            : points,
       ),
-      sales: context.appColors.sales.copyWith(base: const Color(0xFFD2B8FF)),
-    );
-    return Theme(
-      data: theme.copyWith(
-        colorScheme: scheme,
-        textButtonTheme: TextButtonThemeData(
-          style: TextButton.styleFrom(foregroundColor: scheme.primary),
-        ),
-        textTheme: theme.textTheme.apply(
-          bodyColor: scheme.onSurface,
-          displayColor: scheme.onSurface,
-        ),
-        extensions: [
-          ...theme.extensions.values.where((e) => e is! AppColorTokens),
-          colors,
-        ],
+      loading: () => const AppSectionCard(
+        title: 'Movimento da loja',
+        child: Text('Consultando as vendas dos últimos 7 dias…'),
       ),
-      child: trend.when(
-        data: (points) => SalesTrendChartCard(
-          title: 'Movimento da loja',
-          emptyMessage:
-              'As vendas registradas neste dispositivo nos últimos 7 dias aparecerão aqui.',
-          subtitle:
-              'Vendas líquidas • últimos 7 dias • base local, sem consolidar outros dispositivos.',
-          points:
-              points
-                  .where((p) => p.salesCount > 0 || p.netSalesCents != 0)
-                  .isEmpty
-              ? const []
-              : points,
-        ),
-        loading: () => const AppSectionCard(
-          title: 'Movimento da loja',
-          child: Text('Consultando as vendas dos últimos 7 dias…'),
-        ),
-        error: (_, _) => AppSectionCard(
-          title: 'Movimento da loja',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Não foi possível consultar a série de vendas. O resumo do dia continua disponível.',
-              ),
-              TextButton(
-                onPressed: () => ref.invalidate(dashboardSalesTrendProvider),
-                child: const Text('Tentar novamente'),
-              ),
-            ],
-          ),
+      error: (_, _) => AppSectionCard(
+        title: 'Movimento da loja',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Não foi possível consultar a série de vendas. O resumo do dia continua disponível.',
+            ),
+            TextButton(
+              onPressed: () => ref.invalidate(dashboardSalesTrendProvider),
+              child: const Text('Tentar novamente'),
+            ),
+          ],
         ),
       ),
     );

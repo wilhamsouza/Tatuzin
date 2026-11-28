@@ -82,8 +82,8 @@ class DashboardMetric extends StatelessWidget {
     final color = accent ?? context.appColors.brand.base;
     final text = Theme.of(context).textTheme;
     return AppCard(
-      color: color.withValues(alpha: 0.07),
-      borderColor: color.withValues(alpha: 0.16),
+      color: context.appColors.cardBackground,
+      borderColor: context.appColors.outlineSoft,
       padding: EdgeInsets.all(context.appLayout.compactCardPadding),
       onTap: onTap,
       child: Column(

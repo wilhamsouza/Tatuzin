@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'owner_responsive_layout.dart';
 
 class OwnerPageIntro extends StatelessWidget {
@@ -20,7 +21,7 @@ class OwnerPageIntro extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(22),
+        padding: EdgeInsets.all(context.appLayout.cardPadding),
         child: OwnerResponsiveHeader(
           heading: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -83,25 +84,19 @@ class OwnerMetricCard extends StatelessWidget {
     final resolvedAccent = isAvailable
         ? (this.accent ?? colorScheme.primary)
         : colorScheme.outline;
-    final accent = Theme.of(context).brightness == Brightness.dark
-        ? Color.lerp(resolvedAccent, Colors.white, 0.35)!
-        : resolvedAccent;
+    final accent = resolvedAccent;
     return LayoutBuilder(
       builder: (context, constraints) => SizedBox(
         width: width == null
             ? constraints.maxWidth
             : width!.clamp(0, constraints.maxWidth),
         child: Card(
-          color: accent.withValues(
-            alpha: Theme.of(context).brightness == Brightness.dark
-                ? 0.12
-                : 0.05,
-          ),
+          color: context.appColors.cardBackground,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: EdgeInsets.all(context.appLayout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -157,7 +152,7 @@ class OwnerSectionCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(context.appLayout.cardPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -210,7 +205,7 @@ class OwnerEmptyState extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(18),
+      padding: EdgeInsets.all(context.appLayout.cardPadding),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.58),
         borderRadius: BorderRadius.circular(8),
@@ -275,7 +270,7 @@ class OwnerReportThemeCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           onTap: available ? onTap : null,
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.all(context.appLayout.cardPadding),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

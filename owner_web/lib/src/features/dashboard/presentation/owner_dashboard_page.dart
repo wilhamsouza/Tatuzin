@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -59,7 +60,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                   value: _moneyOrUnavailable(data.sales.todayAmountCents),
                   detail: _salesDetail(data.sales.todayCount, 'hoje'),
                   icon: Icons.shopping_cart_outlined,
-                  accent: const Color(0xFF167440),
+                  accent: context.appColors.cashflowPositive.base,
                   isAvailable: data.sales.todayAmountCents != null,
                   onTap: () => context.go('/sales'),
                 ),
@@ -69,7 +70,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                   value: _moneyOrUnavailable(data.sales.monthAmountCents),
                   detail: _salesDetail(data.sales.monthCount, 'no mês'),
                   icon: Icons.payments_outlined,
-                  accent: const Color(0xFF2563C9),
+                  accent: context.appColors.brand.base,
                   isAvailable: data.sales.monthAmountCents != null,
                   onTap: () => context.go('/sales'),
                 ),
@@ -81,7 +82,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                       ? 'Consulta indisponível'
                       : '${data.receivables.openCount} contas em aberto.',
                   icon: Icons.request_quote_outlined,
-                  accent: const Color(0xFFA85B00),
+                  accent: context.appColors.warning.base,
                   isAvailable: data.receivables.openAmountCents != null,
                   onTap: () => context.go('/finance'),
                 ),
@@ -102,7 +103,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                       ? 'Consulta indisponível'
                       : '${data.products.outOfStock} produtos zerados.',
                   icon: Icons.inventory_2_outlined,
-                  accent: const Color(0xFFB43D4D),
+                  accent: context.appColors.danger.base,
                   isAvailable: data.products.lowStock != null,
                   onTap: () => context.go('/products'),
                 ),

@@ -1,0 +1,10 @@
+name: tatuzin_design_system
+description: Tema Material 3 e componentes compartilhados dos clientes Tatuzin.
+publish_to: 'none'
+version: 1.0.0
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.0'
+dependencies:
+  flutter:
+    sdk: flutter

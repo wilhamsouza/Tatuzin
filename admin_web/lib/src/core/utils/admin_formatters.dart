@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:intl/intl.dart';
 
 abstract final class AdminFormatters {
@@ -181,11 +182,11 @@ abstract final class AdminFormatters {
     final scheme = Theme.of(context).colorScheme;
     switch ((status ?? '').toLowerCase()) {
       case 'active':
-        return const Color(0xFF166534);
+        return context.appColors.success.onSurface;
       case 'trial':
-        return const Color(0xFF7C3AED);
+        return context.appColors.brand.onSurface;
       case 'expired':
-        return const Color(0xFFB45309);
+        return context.appColors.warning.onSurface;
       case 'suspended':
         return scheme.error;
       default:
@@ -196,13 +197,13 @@ abstract final class AdminFormatters {
   static Color statusBackgroundColor(BuildContext context, String? status) {
     switch ((status ?? '').toLowerCase()) {
       case 'active':
-        return const Color(0xFFDCFCE7);
+        return context.appColors.success.surface;
       case 'trial':
-        return const Color(0xFFEDE9FE);
+        return context.appColors.brand.surface;
       case 'expired':
-        return const Color(0xFFFEF3C7);
+        return context.appColors.warning.surface;
       case 'suspended':
-        return const Color(0xFFFEE2E2);
+        return context.appColors.danger.surface;
       default:
         return Theme.of(context).colorScheme.surfaceContainerHighest;
     }

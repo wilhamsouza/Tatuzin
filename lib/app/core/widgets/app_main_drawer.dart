@@ -71,11 +71,14 @@ class AppMainDrawer extends ConsumerWidget {
                   layout.space8,
                   layout.space7,
                 ),
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [Color(0xFF0F7B5C), Color(0xFF17A878)],
+                    colors: [
+                      theme.colorScheme.primary,
+                      theme.colorScheme.primary,
+                    ],
                   ),
                 ),
                 child: Column(
@@ -87,12 +90,16 @@ class AppMainDrawer extends ConsumerWidget {
                           width: 48,
                           height: 48,
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.16),
+                            color: theme.colorScheme.onPrimary.withValues(
+                              alpha: 0.16,
+                            ),
                             borderRadius: BorderRadius.circular(
                               layout.radiusLg,
                             ),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.22),
+                              color: theme.colorScheme.onPrimary.withValues(
+                                alpha: 0.22,
+                              ),
                             ),
                           ),
                           child: const Center(
@@ -107,7 +114,7 @@ class AppMainDrawer extends ConsumerWidget {
                               Text(
                                 AppConstants.appName,
                                 style: theme.textTheme.titleLarge?.copyWith(
-                                  color: Colors.white,
+                                  color: theme.colorScheme.onPrimary,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: 0,
                                 ),
@@ -118,7 +125,9 @@ class AppMainDrawer extends ConsumerWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.74),
+                                  color: theme.colorScheme.onPrimary.withValues(
+                                    alpha: 0.74,
+                                  ),
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -132,24 +141,27 @@ class AppMainDrawer extends ConsumerWidget {
                       width: double.infinity,
                       padding: EdgeInsets.all(layout.space6),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
+                        color: theme.colorScheme.onPrimary.withValues(
+                          alpha: 0.12,
+                        ),
                         borderRadius: BorderRadius.circular(layout.radiusLg),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.18),
+                          color: theme.colorScheme.onPrimary.withValues(
+                            alpha: 0.18,
+                          ),
                         ),
                       ),
                       child: Row(
                         children: [
                           CircleAvatar(
                             radius: 18,
-                            backgroundColor: Colors.white.withValues(
-                              alpha: 0.2,
-                            ),
-                            foregroundColor: Colors.white,
+                            backgroundColor: theme.colorScheme.onPrimary
+                                .withValues(alpha: 0.2),
+                            foregroundColor: theme.colorScheme.onPrimary,
                             child: Text(
                               _initial(authStatus.userLabel),
                               style: theme.textTheme.titleSmall?.copyWith(
-                                color: Colors.white,
+                                color: theme.colorScheme.onPrimary,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -164,7 +176,7 @@ class AppMainDrawer extends ConsumerWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.titleSmall?.copyWith(
-                                    color: Colors.white,
+                                    color: theme.colorScheme.onPrimary,
                                     fontWeight: FontWeight.w800,
                                   ),
                                 ),
@@ -174,7 +186,8 @@ class AppMainDrawer extends ConsumerWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodySmall?.copyWith(
-                                    color: Colors.white.withValues(alpha: 0.78),
+                                    color: theme.colorScheme.onPrimary
+                                        .withValues(alpha: 0.78),
                                   ),
                                 ),
                               ],

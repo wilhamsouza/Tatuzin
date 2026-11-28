@@ -553,7 +553,7 @@ class _MovementDetailTile extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                     color: isNegative
                         ? Theme.of(context).colorScheme.error
-                        : const Color(0xFF15803D),
+                        : context.appColors.success.base,
                   ),
                 ),
               ],

@@ -315,60 +315,74 @@ Future<({ProviderContainer container, TestApi api})> pump(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  for (final width in [360, 390, 768, 1280, 1440]) {
-    for (final scale in [1.0, 2.0]) {
-      testWidgets('plataforma responsiva $width texto $scale', (tester) async {
-        tester.view.physicalSize = Size(width.toDouble(), 960);
-        tester.view.devicePixelRatio = 1;
-        tester.platformDispatcher.textScaleFactorTestValue = scale;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        final key = GlobalKey();
-        final test = await pump(tester, capture: key);
-        expect(find.text('Empresas cadastradas'), findsOneWidget);
-        expect(find.text('125'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        await tester.runAsync(() async {
-          final boundary =
-              key.currentContext!.findRenderObject() as RenderRepaintBoundary;
-          final img = await boundary.toImage(pixelRatio: 1);
-          final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
-          await Directory('build/admin-platform').create(recursive: true);
-          await File(
-            'build/admin-platform/$width-$scale-overview.png',
-          ).writeAsBytes(bytes!.buffer.asUint8List());
-          img.dispose();
-        });
-        for (final route in [
-          '/companies?search=demo&page=2',
-          '/support/cases',
-          '/support',
-          '/commercial',
-          '/billing',
-          '/billing/company-test',
-          '/devices',
-          '/sync',
-          '/audit',
-          '/usage',
-          '/administration',
-          '/companies/company-test',
-          '/companies/company-test/operations',
-          '/companies/company-test/commercial',
-          '/support/cases/case-test',
-        ]) {
-          test.container.read(adminRouterProvider).go(route);
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: route);
-        }
-        if (width < 768) {
-          await tester.tap(find.byTooltip('Abrir menu'));
-          await tester.pumpAndSettle();
-          expect(find.text('Tatuzin Admin'), findsOneWidget);
-          expect(tester.takeException(), isNull);
-        }
-        await tester.pumpWidget(const SizedBox.shrink());
-      });
+  for (final brightness in Brightness.values) {
+    for (final width in [360, 390, 768, 1280, 1440]) {
+      for (final scale in [1.0, 2.0]) {
+        testWidgets(
+          'plataforma responsiva $width texto $scale ${brightness.name}',
+          (tester) async {
+            tester.platformDispatcher.platformBrightnessTestValue = brightness;
+            addTearDown(
+              tester.platformDispatcher.clearPlatformBrightnessTestValue,
+            );
+            tester.view.physicalSize = Size(width.toDouble(), 960);
+            tester.view.devicePixelRatio = 1;
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetDevicePixelRatio);
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            final key = GlobalKey();
+            final test = await pump(tester, capture: key);
+            expect(find.text('Empresas cadastradas'), findsOneWidget);
+            expect(find.text('125'), findsOneWidget);
+            expect(tester.takeException(), isNull);
+            await tester.runAsync(() async {
+              final boundary =
+                  key.currentContext!.findRenderObject()
+                      as RenderRepaintBoundary;
+              final img = await boundary.toImage(pixelRatio: 1);
+              final bytes = await img.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              await Directory('build/admin-platform').create(recursive: true);
+              await File(
+                'build/admin-platform/$width-$scale-${brightness.name}-overview.png',
+              ).writeAsBytes(bytes!.buffer.asUint8List());
+              img.dispose();
+            });
+            for (final route in [
+              '/companies?search=demo&page=2',
+              '/support/cases',
+              '/support',
+              '/commercial',
+              '/billing',
+              '/billing/company-test',
+              '/devices',
+              '/sync',
+              '/audit',
+              '/usage',
+              '/administration',
+              '/companies/company-test',
+              '/companies/company-test/operations',
+              '/companies/company-test/commercial',
+              '/support/cases/case-test',
+            ]) {
+              test.container.read(adminRouterProvider).go(route);
+              await tester.pumpAndSettle();
+              expect(tester.takeException(), isNull, reason: route);
+            }
+            if (width < 768) {
+              await tester.tap(find.byTooltip('Abrir menu'));
+              await tester.pumpAndSettle();
+              expect(find.text('Tatuzin Admin'), findsOneWidget);
+              expect(tester.takeException(), isNull);
+            }
+            await tester.pumpWidget(const SizedBox.shrink());
+          },
+        );
+      }
     }
   }
   testWidgets('busca usa debounce e fechar preserva a rota real', (

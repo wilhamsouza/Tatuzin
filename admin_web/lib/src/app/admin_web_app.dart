@@ -14,6 +14,7 @@ class AdminWebApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       title: 'Tatuzin Admin',
       theme: AdminTheme.light(),
+      darkTheme: AdminTheme.dark(),
       routerConfig: router,
     );
   }

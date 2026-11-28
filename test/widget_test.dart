@@ -1,3 +1,15 @@
+import 'package:tatuzin/modules/custos/domain/entities/cost_overview.dart';
+import 'package:tatuzin/modules/custos/domain/entities/cost_status.dart';
+import 'package:tatuzin/modules/custos/domain/entities/cost_type.dart';
+import 'package:tatuzin/modules/custos/domain/entities/cost_entry.dart';
+import 'package:tatuzin/modules/custos/domain/repositories/cost_repository.dart';
+import 'package:tatuzin/modules/custos/presentation/providers/cost_providers.dart';
+import 'package:tatuzin/modules/clientes/presentation/providers/client_providers.dart';
+import 'package:tatuzin/modules/fornecedores/presentation/providers/supplier_providers.dart';
+import 'package:tatuzin/modules/compras/presentation/providers/purchase_providers.dart';
+import 'package:tatuzin/modules/fiado/presentation/providers/fiado_providers.dart';
+import 'package:tatuzin/modules/pedidos/presentation/providers/order_providers.dart';
+import 'package:tatuzin/modules/caixa/presentation/providers/cash_providers.dart';
 import 'package:tatuzin/modules/categorias/presentation/providers/category_providers.dart';
 import 'package:tatuzin/modules/estoque/data/central_inventory_api.dart';
 import 'package:tatuzin/modules/estoque/presentation/pages/stock_workspace_page.dart';
@@ -61,6 +73,113 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
+
+  for (final width in [360.0, 768.0]) {
+    for (final mode in [AppThemeMode.light, AppThemeMode.dark]) {
+      testWidgets('identidade global módulos $width ${mode.name}', (
+        tester,
+      ) async {
+        tester.view.physicalSize = Size(width, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final db = AppDatabase.forIsolationKey(
+          'visual-${mode.name}-${width.toInt()}',
+        );
+        addTearDown(db.close);
+        await tester.runAsync(() async {
+          await db.database;
+        });
+        final container = await _pumpAuthenticatedApp(
+          tester,
+          allModules: true,
+          additionalOverrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            costRepositoryProvider.overrideWithValue(_VisualCostRepository()),
+            costOverviewProvider.overrideWith(
+              (ref) async => _VisualCostRepository.overview,
+            ),
+            reportOverviewProvider.overrideWith(
+              (ref) async => _dashboardOverview(),
+            ),
+            reportPreviousOverviewProvider.overrideWith(
+              (ref) async => _dashboardOverview(),
+            ),
+            companyOnboardingProvider.overrideWith((ref) async => null),
+            clientListProvider.overrideWith((ref) async => []),
+            supplierListProvider.overrideWith((ref) async => []),
+            purchaseListProvider.overrideWith((ref) async => []),
+            fiadoListProvider.overrideWith((ref) async => []),
+            productListProvider.overrideWith((ref) async => []),
+            salesCatalogProvider.overrideWith((ref) async => []),
+            currentCashSessionProvider.overrideWith((ref) async => null),
+            currentCashMovementsProvider.overrideWith((ref) async => []),
+            cashSessionHistoryProvider.overrideWith((ref) async => []),
+            cashLegacyRecoveryRequiredProvider.overrideWith(
+              (ref) async => false,
+            ),
+            customerCreditTransactionsProvider.overrideWith(
+              (ref, id) async => [],
+            ),
+            operationalOrderBoardProvider.overrideWith(
+              (ref) async => const OperationalOrderBoardData(orders: []),
+            ),
+          ],
+        );
+        await container
+            .read(appThemeModeControllerProvider.notifier)
+            .setThemeMode(mode);
+        final fonts = FontLoader('NotoSans')
+          ..addFont(rootBundle.load('assets/fonts/NotoSans-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/NotoSans-Bold.ttf'));
+        await fonts.load();
+        final router = container.read(appRouterProvider);
+        for (final path in [
+          AppRoutePaths.dashboard,
+          AppRoutePaths.cash,
+          AppRoutePaths.sales,
+          AppRoutePaths.products,
+          AppRoutePaths.inventory,
+          AppRoutePaths.clients,
+          AppRoutePaths.fiado,
+          '/clientes/1/haver',
+          AppRoutePaths.purchases,
+          AppRoutePaths.suppliers,
+          AppRoutePaths.costs,
+          AppRoutePaths.orders,
+          AppRoutePaths.reports,
+          AppRoutePaths.settings,
+        ]) {
+          router.go(path);
+          await tester.pump();
+          await tester.runAsync(
+            () async => Future<void>.delayed(const Duration(milliseconds: 80)),
+          );
+          await tester.pumpAndSettle();
+          expect(router.routeInformationProvider.value.uri.path, path);
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: '$path ${mode.name} $width',
+          );
+          final context = tester.element(find.byType(Scaffold).last);
+          final theme = Theme.of(context);
+          expect(
+            theme.colorScheme.primary,
+            mode == AppThemeMode.dark
+                ? const Color(0xFFC4B5FD)
+                : const Color(0xFF7C3AED),
+            reason: path,
+          );
+          await _captureDashboard(
+            tester,
+            'module-${path.replaceAll('/', '-')}-$width-${mode.name}',
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
 
   for (final variant in [
     (width: 360.0, height: 800.0, scale: 1.0, mode: AppThemeMode.light),
@@ -523,7 +642,7 @@ void main() {
     await tester.pumpAndSettle();
 
     GoRouter.of(
-      tester.element(find.byType(DashboardPage)),
+      tester.element(find.byType(MaterialApp).first),
     ).goNamed(AppRouteNames.accountCloud);
     await tester.pumpAndSettle();
 
@@ -787,6 +906,7 @@ Future<ProviderContainer> _pumpAuthenticatedApp(
   WidgetTester tester, {
   List<Override> additionalOverrides = const [],
   bool settle = true,
+  bool allModules = false,
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -865,7 +985,7 @@ Future<ProviderContainer> _pumpAuthenticatedApp(
           roleLabel: 'Operador',
           kind: AppUserKind.remoteAuthenticated,
         ),
-        company: const CompanyContext(
+        company: CompanyContext(
           experienceRefreshEnabled: true,
           localId: null,
           remoteId: 'company-1',
@@ -875,7 +995,9 @@ Future<ProviderContainer> _pumpAuthenticatedApp(
           licensePlan: 'basic',
           licenseStatus: 'active',
           syncEnabled: true,
-          entitlements: PlanEntitlements.basic,
+          entitlements: allModules
+              ? PlanEntitlements.pro
+              : PlanEntitlements.basic,
         ),
         clientInstanceId: 'device-1',
         membership: const AppMembershipContext(
@@ -921,7 +1043,7 @@ Future<void> _captureDashboard(WidgetTester tester, String name) async {
   await tester.runAsync(
     () => precacheImage(
       const AssetImage('assets/branding/logo-transparent.png'),
-      tester.element(find.byType(DashboardPage)),
+      tester.element(find.byType(MaterialApp).first),
     ),
   );
   await tester.pump();
@@ -1042,4 +1164,30 @@ class _InventoryNavigationFixture extends Fake implements CentralInventoryApi {
   };
   @override
   Future<List<InventoryJson>> drafts() async => [];
+}
+
+class _VisualCostRepository implements CostRepository {
+  static const overview = CostOverview(
+    pendingFixedCents: 0,
+    pendingVariableCents: 0,
+    overdueFixedCents: 0,
+    overdueVariableCents: 0,
+    paidFixedThisMonthCents: 0,
+    paidVariableThisMonthCents: 0,
+    openFixedCount: 0,
+    openVariableCount: 0,
+  );
+  @override
+  Future<CostOverview> fetchOverview() async => overview;
+  @override
+  Future<List<CostEntry>> searchCosts({
+    required CostType type,
+    String query = '',
+    CostStatus? status,
+    DateTime? from,
+    DateTime? to,
+    bool overdueOnly = false,
+  }) async => [];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

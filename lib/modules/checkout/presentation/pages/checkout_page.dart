@@ -1,3 +1,4 @@
+import '../../../../app/core/theme/app_design_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -802,7 +803,7 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                     border: Border.all(color: colorScheme.outlineVariant),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
+                        color: context.appColors.shadowSoft,
                         blurRadius: 14,
                         offset: const Offset(0, 8),
                       ),

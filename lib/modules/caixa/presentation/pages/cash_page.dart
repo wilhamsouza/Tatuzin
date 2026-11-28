@@ -501,7 +501,7 @@ class _CurrentSessionSection extends StatelessWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primary,
+                  color: colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Column(
@@ -514,27 +514,18 @@ class _CurrentSessionSection extends StatelessWidget {
                             'Sessão #${current.id}',
                             style: Theme.of(context).textTheme.titleSmall
                                 ?.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.82),
+                                  color: colorScheme.onSurfaceVariant,
                                   fontWeight: FontWeight.w800,
                                 ),
                           ),
-                        ),
-                        AppStatusBadge(
-                          label: current.status.label,
-                          tone: current.isOpen
-                              ? AppStatusTone.success
-                              : AppStatusTone.neutral,
-                          icon: current.isOpen
-                              ? Icons.lock_open_rounded
-                              : Icons.lock_outline_rounded,
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Caixa atual',
+                      'Saldo esperado',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withValues(alpha: 0.72),
+                        color: colorScheme.onSurfaceVariant,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -547,7 +538,7 @@ class _CurrentSessionSection extends StatelessWidget {
                             ),
                       style: Theme.of(context).textTheme.headlineSmall
                           ?.copyWith(
-                            color: Colors.white,
+                            color: colorScheme.onSurface,
                             fontWeight: FontWeight.w900,
                           ),
                     ),
@@ -806,20 +797,26 @@ class _HeroInfoPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.14),
+        color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 15, color: Colors.white.withValues(alpha: 0.86)),
+          Icon(
+            icon,
+            size: 15,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Colors.white.withValues(alpha: 0.86),
-              fontWeight: FontWeight.w700,
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

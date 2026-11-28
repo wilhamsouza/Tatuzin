@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -346,7 +347,7 @@ class _KpiData {
 
   Color color(BuildContext context) {
     return switch (tone) {
-      _KpiTone.warning => Colors.orange.shade800,
+      _KpiTone.warning => context.appColors.warning.base,
       _KpiTone.danger => Theme.of(context).colorScheme.error,
       _ => Theme.of(context).colorScheme.primary,
     };

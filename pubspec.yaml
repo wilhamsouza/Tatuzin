@@ -1,13 +1,15 @@
 name: tatuzin
 description: Saas offline-first Flutter app for small businesses
 publish_to: 'none'
-version: 1.0.9+14
+version: 1.0.10+15
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
   flutter: '>=3.38.0'
 
 dependencies:
+  tatuzin_design_system:
+    path: packages/tatuzin_design_system
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1

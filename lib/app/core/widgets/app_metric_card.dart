@@ -46,8 +46,8 @@ class AppMetricCard extends StatelessWidget {
       onTap: onTap,
       borderRadius: layout.radiusXl,
       padding: EdgeInsets.all(layout.compactCardPadding - 1),
-      color: effectiveAccent.withValues(alpha: 0.08),
-      borderColor: effectiveAccent.withValues(alpha: 0.12),
+      color: tokens.cardBackground,
+      borderColor: tokens.outlineSoft,
       child: horizontal
           ? Row(
               children: [
@@ -62,7 +62,7 @@ class AppMetricCard extends StatelessWidget {
                 SizedBox(width: layout.space5),
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.9),
+                    color: tokens.sectionBackground,
                     borderRadius: BorderRadius.circular(layout.radiusSm),
                   ),
                   child: Padding(
@@ -87,12 +87,16 @@ class AppMetricCard extends StatelessWidget {
                   children: [
                     DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.9),
+                        color: tokens.sectionBackground,
                         borderRadius: BorderRadius.circular(layout.radiusSm),
                       ),
                       child: Padding(
                         padding: EdgeInsets.all(layout.space3),
-                        child: Icon(icon, size: 15, color: effectiveAccent),
+                        child: Icon(
+                          icon,
+                          size: layout.iconSm,
+                          color: effectiveAccent,
+                        ),
                       ),
                     ),
                     const Spacer(),
@@ -142,7 +146,7 @@ class _MetricTextBlock extends StatelessWidget {
       children: [
         Text(
           label,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelMedium?.copyWith(
             color: colorScheme.onSurfaceVariant,
@@ -209,7 +213,7 @@ class _MetricDeltaBadge extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         child: Text(
           delta.label,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelSmall?.copyWith(
             color: palette.onSurface,

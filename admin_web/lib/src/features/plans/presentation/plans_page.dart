@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -471,7 +472,9 @@ class _FeatureState extends StatelessWidget {
       children: [
         Icon(
           included ? Icons.check_circle_rounded : Icons.cancel_rounded,
-          color: included ? Colors.green.shade700 : Colors.grey.shade500,
+          color: included
+              ? context.appColors.success.base
+              : Theme.of(context).colorScheme.onSurfaceVariant,
         ),
         const SizedBox(width: 6),
         Text(included ? 'Incluido' : 'Nao incluido'),

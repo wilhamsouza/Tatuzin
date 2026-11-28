@@ -156,6 +156,10 @@ void main() {
 
   for (final variant in [
     (size: const Size(1440, 1000), scale: 1.0, dark: false),
+    (size: const Size(1440, 1000), scale: 1.0, dark: true),
+    (size: const Size(1280, 800), scale: 1.0, dark: false),
+    (size: const Size(360, 800), scale: 1.0, dark: true),
+    (size: const Size(390, 844), scale: 2.0, dark: false),
     (size: const Size(1280, 800), scale: 1.0, dark: true),
     (size: const Size(360, 800), scale: 1.0, dark: false),
     (size: const Size(390, 844), scale: 2.0, dark: true),

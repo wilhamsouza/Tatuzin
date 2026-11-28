@@ -37,8 +37,8 @@ class AppSummaryBlock extends StatelessWidget {
       padding: EdgeInsets.all(
         compact ? layout.compactCardPadding : layout.cardPadding,
       ),
-      color: resolvedPalette.surface,
-      borderColor: resolvedPalette.border,
+      color: tokens.cardBackground,
+      borderColor: tokens.outlineSoft,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -47,7 +47,7 @@ class AppSummaryBlock extends StatelessWidget {
               if (icon != null)
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.88),
+                    color: tokens.sectionBackground,
                     borderRadius: BorderRadius.circular(layout.radiusSm),
                   ),
                   child: Padding(
@@ -64,7 +64,7 @@ class AppSummaryBlock extends StatelessWidget {
                 child: Text(
                   label,
                   style: theme.textTheme.labelMedium?.copyWith(
-                    color: resolvedPalette.onSurface.withValues(alpha: 0.82),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -97,7 +97,7 @@ class AppSummaryBlock extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: resolvedPalette.onSurface.withValues(alpha: 0.82),
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ],

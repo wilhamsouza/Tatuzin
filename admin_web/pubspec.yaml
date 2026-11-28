@@ -8,6 +8,8 @@ environment:
   flutter: '>=3.38.0'
 
 dependencies:
+  tatuzin_design_system:
+    path: ../packages/tatuzin_design_system
   flutter:
     sdk: flutter
   flutter_web_plugins:

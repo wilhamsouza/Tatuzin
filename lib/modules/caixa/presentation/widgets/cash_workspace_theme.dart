@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../app/core/widgets/product_stock_surface.dart';
 
-/// Reuses Tatuzin's purple surfaces within the cash workspace only.
+/// Inherits the shared Tatuzin theme through the existing route wrapper.
 class CashWorkspaceTheme extends StatelessWidget {
   const CashWorkspaceTheme({super.key, required this.child});
   final Widget child;
