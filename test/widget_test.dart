@@ -642,7 +642,7 @@ void main() {
     await tester.pumpAndSettle();
 
     GoRouter.of(
-      tester.element(find.byType(MaterialApp).first),
+      tester.element(find.byType(DashboardPage)),
     ).goNamed(AppRouteNames.accountCloud);
     await tester.pumpAndSettle();
 

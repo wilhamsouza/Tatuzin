@@ -1368,62 +1368,66 @@ void main() {
     expect(find.textContaining('0,00'), findsNothing);
   });
 
-  testWidgets('business pages render friendly empty states', (tester) async {
-    await tester.pumpWidget(
-      _withProviders(
-        overrides: [
-          ownerSalesSummaryProvider.overrideWith((ref) async {
-            return OwnerSalesSummary.fromMap(_salesSummaryPayload());
-          }),
-          ownerCrmSummaryProvider.overrideWith((ref) async {
-            return OwnerCrmSummary.fromMap(_crmSummaryPayload());
-          }),
-          ownerCrmCustomersProvider.overrideWith((ref) async {
-            return OwnerCrmCustomerPage.fromMap(_crmCustomersPayload());
-          }),
-          ownerReceivablesProvider.overrideWith((ref) async {
-            return OwnerReceivablesReport.fromMap(_receivablesPayload());
-          }),
-          ownerProductsReportProvider.overrideWith((ref) async {
-            return OwnerProductsReport.fromMap(_productsReportPayload());
-          }),
-          ownerStockSummaryProvider.overrideWith((ref) async {
-            return OwnerStockSummary.fromMap(_stockSummaryPayload());
-          }),
-          ownerReportsCatalogProvider.overrideWith((ref) async {
-            return OwnerReportsCatalog.fromMap(_reportsCatalogPayload());
-          }),
-        ],
-        child: const Column(
-          children: [
-            OwnerSalesPage(),
-            OwnerClientsPage(),
-            OwnerFinancePage(),
-            OwnerProductsPage(),
-            OwnerReportsPage(),
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('business pages render friendly empty states ${mode.name}', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _withProviders(
+          themeMode: mode,
+          overrides: [
+            ownerSalesSummaryProvider.overrideWith((ref) async {
+              return OwnerSalesSummary.fromMap(_salesSummaryPayload());
+            }),
+            ownerCrmSummaryProvider.overrideWith((ref) async {
+              return OwnerCrmSummary.fromMap(_crmSummaryPayload());
+            }),
+            ownerCrmCustomersProvider.overrideWith((ref) async {
+              return OwnerCrmCustomerPage.fromMap(_crmCustomersPayload());
+            }),
+            ownerReceivablesProvider.overrideWith((ref) async {
+              return OwnerReceivablesReport.fromMap(_receivablesPayload());
+            }),
+            ownerProductsReportProvider.overrideWith((ref) async {
+              return OwnerProductsReport.fromMap(_productsReportPayload());
+            }),
+            ownerStockSummaryProvider.overrideWith((ref) async {
+              return OwnerStockSummary.fromMap(_stockSummaryPayload());
+            }),
+            ownerReportsCatalogProvider.overrideWith((ref) async {
+              return OwnerReportsCatalog.fromMap(_reportsCatalogPayload());
+            }),
           ],
+          child: const Column(
+            children: [
+              OwnerSalesPage(),
+              OwnerClientsPage(),
+              OwnerFinancePage(),
+              OwnerProductsPage(),
+              OwnerReportsPage(),
+            ],
+          ),
         ),
-      ),
-    );
-    await tester.pump();
+      );
+      await tester.pump();
 
-    expect(find.text('Vendas'), findsWidgets);
-    expect(find.text('Clientes / CRM'), findsOneWidget);
-    expect(find.text('Fiado e financeiro'), findsOneWidget);
-    expect(find.text('Análise de produtos'), findsOneWidget);
-    expect(find.text('Relatórios'), findsOneWidget);
-    expect(find.text('Lucratividade'), findsOneWidget);
-    expect(find.text('R\$ 198,50'), findsWidgets);
-    expect(find.text('Cliente Maria'), findsWidgets);
-    expect(find.textContaining('Sem vencimento informado'), findsOneWidget);
-    expect(find.text('Produto A'), findsWidgets);
-    expect(find.text('Em preparação'), findsWidgets);
-    expect(find.textContaining('endpoint'), findsNothing);
-    expect(find.textContaining('payload'), findsNothing);
-    expect(find.textContaining('[pm:dinheiro]'), findsNothing);
-    expect(find.textContaining('sale-very-long-internal-id'), findsNothing);
-  });
-
+      expect(find.text('Vendas'), findsWidgets);
+      expect(find.text('Clientes / CRM'), findsOneWidget);
+      expect(find.text('Fiado e financeiro'), findsOneWidget);
+      expect(find.text('Análise de produtos'), findsOneWidget);
+      expect(find.text('Relatórios'), findsOneWidget);
+      expect(find.text('Lucratividade'), findsOneWidget);
+      expect(find.text('R\$ 198,50'), findsWidgets);
+      expect(find.text('Cliente Maria'), findsWidgets);
+      expect(find.textContaining('Sem vencimento informado'), findsOneWidget);
+      expect(find.text('Produto A'), findsWidgets);
+      expect(find.text('Em preparação'), findsWidgets);
+      expect(find.textContaining('endpoint'), findsNothing);
+      expect(find.textContaining('payload'), findsNothing);
+      expect(find.textContaining('[pm:dinheiro]'), findsNothing);
+      expect(find.textContaining('sale-very-long-internal-id'), findsNothing);
+    });
+  }
   testWidgets('reports catalog translates unavailable reasons', (tester) async {
     await tester.pumpWidget(
       _withProviders(
@@ -2006,6 +2010,7 @@ void main() {
 Widget _withProviders({
   required List<Override> overrides,
   required Widget child,
+  ThemeMode themeMode = ThemeMode.light,
 }) {
   return ProviderScope(
     overrides: [
@@ -2022,6 +2027,8 @@ Widget _withProviders({
     ],
     child: MaterialApp(
       theme: OwnerTheme.light(),
+      darkTheme: OwnerTheme.dark(),
+      themeMode: themeMode,
       home: Scaffold(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
