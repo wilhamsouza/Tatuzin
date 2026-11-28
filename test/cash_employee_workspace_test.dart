@@ -215,7 +215,7 @@ void main() {
       );
       expect(
         await a.repo.employeeClosurePendingReason(opened.uuid),
-        contains('aguardando envio'),
+        contains('aguarda envio'),
       );
       final pending = await a.queue.listPending(
         limit: 10,
@@ -290,9 +290,12 @@ void main() {
           child: MaterialApp(home: CashClosingPage(session: pending)),
         ),
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        );
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
       expect(find.text('Fechamento pendente'), findsOneWidget);
       expect(find.text('Conferência salva neste aparelho.'), findsOneWidget);
@@ -1068,8 +1071,9 @@ class _Remote implements CashWorkspaceRemote {
           s['closedAt'] = DateTime.now().toIso8601String();
         }
       }
-      if (loseResponseAt == 'ack')
+      if (loseResponseAt == 'ack') {
         throw const NetworkRequestException('Resposta da confirmação perdida.');
+      }
       return cloud.snapshot(employee, device);
     }
     if (path.endsWith('/closure-requests') || path.endsWith('/reconfirm')) {
@@ -1088,8 +1092,9 @@ class _Remote implements CashWorkspaceRemote {
           'denominations': body['denominations'],
         if (body['coinsCents'] != null) 'coinsCents': body['coinsCents'],
       };
-      if (loseResponseAt == 'closure-requests')
+      if (loseResponseAt == 'closure-requests') {
         throw const NetworkRequestException('Resposta da conferência perdida.');
+      }
       return cloud.snapshot(employee, device);
     }
     throw StateError('Unexpected $path');

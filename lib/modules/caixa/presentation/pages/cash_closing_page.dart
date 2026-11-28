@@ -34,6 +34,7 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.session.isClosurePending) _closed = widget.session;
     unawaited(_restore());
   }
 
@@ -62,7 +63,6 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
         if (_reason.text.isEmpty) {
           _reason.text = pending['reason'] as String? ?? '';
         }
-        if (widget.session.isClosurePending) _closed = widget.session;
       }
 
       if (draft['count'] is Map) {
@@ -240,7 +240,9 @@ class _CashClosingPageState extends ConsumerState<CashClosingPage> {
                       size: 48,
                     ),
                     Text(
-                      closed.isClosed
+                      closed.closedWithPendingReconciliation
+                          ? 'Caixa fechado com pendências financeiras aguardando reconciliação.'
+                          : closed.isClosed
                           ? 'Caixa fechado. A conferência final foi concluída.'
                           : closed.needsReview
                           ? 'O saldo ou a revisão do caixa mudou. Volte ao caixa para revisar a conferência.'

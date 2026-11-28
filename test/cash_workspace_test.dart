@@ -88,6 +88,61 @@ void main() {
   });
 
   test(
+    'movimentações e detalhes preservam comentários e mostram os meios suportados',
+    () async {
+      final session = await repository.openSession(initialFloatCents: 5000);
+      final db = await appDb.database;
+      const cases = [
+        (
+          CashMovementType.sale,
+          'venda',
+          PaymentMethod.cash,
+          'Venda em dinheiro',
+        ),
+        (
+          CashMovementType.fiadoReceipt,
+          'fiado',
+          PaymentMethod.pix,
+          'Recebimento via Pix',
+        ),
+        (
+          CashMovementType.sangria,
+          'compra',
+          PaymentMethod.card,
+          'Pagamento no cartão',
+        ),
+        (CashMovementType.sale, 'venda', PaymentMethod.fiado, 'Venda no fiado'),
+      ];
+      for (final (type, reference, method, label) in cases) {
+        await db.insert('caixa_movimentos', {
+          'uuid': method.dbValue,
+          'sessao_id': session.id,
+          'tipo_movimento': type.dbValue,
+          'referencia_tipo': reference,
+          'valor_centavos': 100,
+          'descricao':
+              '[pm:${method.dbValue}] [pm:${method.dbValue}] $label do balcão',
+          'criado_em': DateTime(2026).toIso8601String(),
+        });
+      }
+      final movements = await repository.listCurrentSessionMovements();
+      final detail = await repository.fetchSessionDetail(session.id);
+      for (final (_, _, method, label) in cases) {
+        final movement = movements.singleWhere(
+          (entry) => entry.paymentMethod == method,
+        );
+        final persistedDetail = detail.movements.singleWhere(
+          (entry) => entry.movement.uuid == movement.uuid,
+        );
+        expect(movement.displayLabel, label);
+        expect(movement.description, '$label do balcão');
+        expect(persistedDetail.movement.displayLabel, label);
+        expect(persistedDetail.movement.description, movement.description);
+      }
+    },
+  );
+
+  test(
     'blank is distinct from explicit zero and malformed values are rejected',
     () {
       expect(parseCashAmount(''), isNull);

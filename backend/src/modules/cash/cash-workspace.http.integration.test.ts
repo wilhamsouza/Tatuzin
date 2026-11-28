@@ -80,6 +80,33 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 });
 
+test('um aparelho abre com R$ 50, sincroniza venda, fecha e reabre com reenvios idempotentes', async () => {
+  const operator = await withSession(await actor());
+  const open = async () => (await call(operator, 'POST', '/app/cash/sessions/open', {
+    requestId: randomUUID(), openingBalanceCents: 5000,
+  })).session;
+  const opened = await open();
+  assert.equal(opened.participants.length, 1);
+  assert.equal((await movement(operator, opened.uuid, 2500)).accepted.length, 1);
+  const synced = (await call(operator, 'GET', '/app/cash/workspace')).session;
+  assert.equal(synced.expectedBalanceCents, 7500);
+  const request = {requestId: randomUUID(), expectedRevision: synced.revision,
+    countedBalanceCents: 7500, localExpectedBalanceCents: 7500};
+  const path = `/app/cash/sessions/${opened.uuid}/closure-requests`;
+  const first = (await call(operator, 'POST', path, request)).session;
+  const replay = (await call(operator, 'POST', path, request)).session;
+  assert.deepEqual(replay.closureRequest, first.closureRequest);
+  const ack = {generation: replay.closureRequest.generation, revision: replay.revision, drained: true};
+  const ackPath = `${path}/${request.requestId}/ack`;
+  const closed = (await call(operator, 'POST', ackPath, ack)).session;
+  assert.equal(closed.status, 'CLOSED');
+  assert.equal(closed.closingDetails.countedBalanceCents, 7500);
+  const next = await open();
+  assert.notEqual(next.uuid, opened.uuid);
+  assert.equal((await call(operator, 'POST', ackPath, ack)).session.status, 'CLOSED');
+  assert.equal((await call(operator, 'GET', '/app/cash/workspace')).session.uuid, next.uuid);
+});
+
 test('HTTP sincroniza recebimento de fiado e reenvio sem duplicacao', async () => {
   const who=await actor();
   const opened=await call(who,'POST','/app/cash/sessions/open',{requestId:randomUUID(),openingBalanceCents:100});

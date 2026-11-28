@@ -588,14 +588,16 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     if (proof['uuid'] != uuid ||
         proof['clientInstanceId'] !=
             _operationalContext.session.clientInstanceId ||
-        (await _unresolvedWorkspaceEvents(db, uuid)).isNotEmpty)
+        (await _unresolvedWorkspaceEvents(db, uuid)).isNotEmpty) {
       return;
+    }
     final pendingKey = 'cash.pending:$uuid';
     var workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
     var pending = await db.transaction((txn) async {
       final saved = await CashWorkspaceStore.read(txn, pendingKey);
-      if (saved['status'] != 'LOCAL_PENDING' || saved['sent'] == true)
+      if (saved['status'] != 'LOCAL_PENDING' || saved['sent'] == true) {
         return saved;
+      }
       if (!IdGenerator.isUuid(saved['requestId'])) {
         saved['requestId'] = IdGenerator.uuidV4();
         saved['attempted'] = false;
@@ -674,7 +676,9 @@ extension CashWorkspaceOperations on SqliteCashRepository {
     }
     final unresolved = await _unresolvedWorkspaceEvents(db, uuid);
     if (unresolved.isNotEmpty) {
-      return 'Há ${unresolved.length} movimentação(ões) deste caixa aguardando envio ou revisão na sincronização.';
+      return unresolved.length == 1
+          ? 'Uma movimentação deste caixa aguarda envio ou revisão na sincronização.'
+          : '${unresolved.length} movimentações deste caixa aguardam envio ou revisão na sincronização.';
     }
     final error = await CashWorkspaceStore.read(
       db,

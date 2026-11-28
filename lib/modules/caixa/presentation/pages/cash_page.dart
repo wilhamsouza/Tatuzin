@@ -18,7 +18,6 @@ import '../../../../app/routes/route_names.dart';
 import '../../../../app/core/theme/app_design_tokens.dart';
 import '../../../../app/core/theme/app_theme.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
-import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/cash_enums.dart';
 import '../../domain/entities/cash_manual_movement_input.dart';
 import '../../domain/entities/cash_movement.dart';
