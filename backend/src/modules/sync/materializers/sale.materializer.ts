@@ -25,7 +25,7 @@ export const fiadoNoteV1 = z.object({
   version: z.literal(1), companyId: identity, saleUuid: identity,
   customerUuid: identity, localUuid: identity, openingUuid: identity,
   originalCents: z.number().int().min(0).max(2147483647),
-  dueAt: localDate, openedAt: localDate,
+  dueAt: z.union([z.string().date(), localDate]), openedAt: localDate,
 });
 
 export class SaleMaterializer {

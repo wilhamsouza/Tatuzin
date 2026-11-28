@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -152,7 +153,7 @@ class _FiadoTile extends StatelessWidget {
     final isOverdue =
         !account.isCancelled &&
         !account.isSettled &&
-        account.dueDate.isBefore(DateTime.now());
+        account.dueDate.isBefore(BusinessTime.calendarDay(DateTime.now()));
 
     return Card(
       child: InkWell(
@@ -225,7 +226,8 @@ class _FiadoTile extends StatelessWidget {
       return AppStatusTone.success;
     }
     final isOverdue =
-        account.dueDate.isBefore(DateTime.now()) && !account.isCancelled;
+        account.dueDate.isBefore(BusinessTime.calendarDay(DateTime.now())) &&
+        !account.isCancelled;
     if (isOverdue) {
       return AppStatusTone.warning;
     }

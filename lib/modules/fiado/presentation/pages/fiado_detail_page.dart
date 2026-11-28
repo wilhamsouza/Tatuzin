@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -407,7 +408,9 @@ class FiadoDetailPage extends ConsumerWidget {
     final isOverdue =
         !detail.account.isCancelled &&
         !detail.account.isSettled &&
-        detail.account.dueDate.isBefore(DateTime.now());
+        detail.account.dueDate.isBefore(
+          BusinessTime.calendarDay(DateTime.now()),
+        );
     if (isOverdue) {
       return AppStatusTone.warning;
     }

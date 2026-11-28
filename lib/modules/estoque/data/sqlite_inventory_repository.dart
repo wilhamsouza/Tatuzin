@@ -148,15 +148,34 @@ class SqliteInventoryRepository implements InventoryRepository {
       args.add(movementType.storageValue);
     }
     if (createdFrom != null) {
-      buffer.write(' AND im.created_at >= ?');
-      args.add(createdFrom.toIso8601String());
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('im.created_at', '>=')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(
+          BusinessTime.calendarBoundary(createdFrom),
+        ),
+      );
     }
     if (createdTo != null) {
-      buffer.write(' AND im.created_at <= ?');
-      args.add(createdTo.toIso8601String());
+      final nextDay = DateTime(
+        createdTo.year,
+        createdTo.month,
+        createdTo.day + 1,
+      );
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('im.created_at', '<')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(
+          BusinessTime.calendarBoundary(nextDay),
+        ),
+      );
     }
 
-    buffer.write(' ORDER BY im.created_at DESC, im.id DESC LIMIT ?');
+    buffer.write(
+      ' ORDER BY ${BusinessTime.sqliteOrderTime('im.created_at')} DESC, im.id DESC LIMIT ?',
+    );
     args.add(limit);
 
     final rows = await database.rawQuery(buffer.toString(), args);

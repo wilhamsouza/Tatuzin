@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -28,7 +29,9 @@ class _InventoryMovementsPageState
     extends ConsumerState<InventoryMovementsPage> {
   InventoryItem? _selectedItem;
   InventoryMovementType? _selectedType;
-  DateTime? _fromDate = DateTime.now().subtract(const Duration(days: 30));
+  DateTime? _fromDate = BusinessTime.calendarDay(
+    DateTime.now(),
+  ).subtract(const Duration(days: 30));
   DateTime? _toDate;
   bool _filtersExpanded = false;
 
@@ -148,14 +151,7 @@ class _InventoryMovementsPageState
                 onSelected: (value) => setState(() {
                   _toDate = value == null
                       ? null
-                      : DateTime(
-                          value.year,
-                          value.month,
-                          value.day,
-                          23,
-                          59,
-                          59,
-                        );
+                      : DateTime(value.year, value.month, value.day);
                 }),
               ),
               onClear: _hasActiveFilters()

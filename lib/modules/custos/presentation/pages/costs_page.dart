@@ -1981,7 +1981,7 @@ AppStatusBadge _statusBadge(CostEntry cost) {
       icon: Icons.check_circle_rounded,
     );
   }
-  if (cost.isOverdueAt(DateTime.now())) {
+  if (cost.isOverdueAt(BusinessTime.calendarDay(DateTime.now()))) {
     return const AppStatusBadge(
       label: 'Vencido',
       tone: AppStatusTone.danger,

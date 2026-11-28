@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import '../../../../app/core/widgets/product_stock_surface.dart';
 import 'dart:async';
 
@@ -30,10 +31,10 @@ String stockCountStatus(Object? status) =>
     }[status] ??
     inventoryText(status);
 String stockTimestamp(Object? value) {
-  final time = value is String ? DateTime.tryParse(value) : null;
+  final time = value is String ? BusinessTime.tryParseInstant(value) : null;
   return time == null
       ? 'Horário não informado'
-      : AppFormatters.shortDateTime(time.toLocal());
+      : AppFormatters.shortDateTime(time);
 }
 
 String stockError(Object error) =>
@@ -137,12 +138,9 @@ class _StockWorkspaceState extends ConsumerState<StockWorkspacePage> {
             if (tab == 0) 'filter': filter,
             if (tab == 1 && movementType != null) 'type': movementType,
             if (tab == 1 && movementPeriod != null)
-              'startDate': movementPeriod!.start
-                  .toIso8601String()
-                  .split('T')
-                  .first,
+              'startDate': BusinessTime.dateOnly(movementPeriod!.start),
             if (tab == 1 && movementPeriod != null)
-              'endDate': movementPeriod!.end.toIso8601String().split('T').first,
+              'endDate': BusinessTime.dateOnly(movementPeriod!.end),
             if (widget.productId != null && tab != 2)
               'productId': widget.productId,
           },

@@ -1,3 +1,4 @@
+import { businessCalendarDay } from "../../shared/business-time";
 import { CashWorkspaceService } from "../cash/cash-workspace.service";
 import { CashDivergenceReviewService, divergenceReviewSchema } from "../cash/cash-divergence-review.service";
 import type { NextFunction, Request, Response } from "express";
@@ -601,7 +602,7 @@ function ownerPeriodToEmployeePeriod(query: {
   startDate?: string;
   endDate?: string;
 }) {
-  const today = new Date();
+  const today = businessCalendarDay(new Date());
   const to = dateOnly(query.endDate == null ? today : new Date(query.endDate));
   const defaultFrom = new Date(`${to}T00:00:00.000Z`);
   defaultFrom.setUTCDate(defaultFrom.getUTCDate() - 29);

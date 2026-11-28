@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 
 import { prisma } from '../../../database/prisma';
+import { businessCalendarDay, businessDayBoundary } from '../../../shared/business-time';
 import { AnalyticsReportsService } from './analytics-reports.service';
 import { AnalyticsSnapshotsService } from '../snapshots/analytics-snapshots.service';
 
@@ -97,6 +98,33 @@ describe('analytics reports service', () => {
     assert.equal(financialSummary.summary.financialAdjustmentsCents, 500);
   });
 
+  it('separates PostgreSQL sales at the São Paulo month boundary', async () => {
+    const fixture = await createFixture();
+    const cases = [
+      { id: fixture.vistaSaleId, utc: '2026-12-01T02:59:59.999Z', cents: 900 },
+      { id: fixture.fiadoSaleId, utc: '2026-12-01T03:00:00.000Z', cents: 1100 },
+    ];
+    for (const row of cases) {
+      await prisma.sale.update({
+        where: { id: row.id },
+        data: { soldAt: new Date(row.utc), totalAmountCents: row.cents },
+      });
+    }
+
+    const report = await reportsService.getSalesByDay({
+      companyId: fixture.companyId,
+      startDate: '2026-11-30',
+      endDate: '2026-12-01',
+      topN: 5,
+      force: true,
+    });
+
+    assert.deepEqual(report.series.map(({date, salesAmountCents}) => [date, salesAmountCents]), [
+      ['2026-11-30', 900],
+      ['2026-12-01', 1100],
+    ]);
+  });
+
   it('rebuilds the same range twice and updates existing daily snapshots', async () => {
     const fixture = await createFixture();
 
@@ -181,11 +209,9 @@ describe('analytics reports service', () => {
 });
 
 async function createFixture() {
-  const today = new Date();
-  const todayUtc = new Date(
-    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()),
-  );
+  const todayUtc = businessCalendarDay(new Date());
   const yesterdayUtc = new Date(todayUtc.getTime() - 24 * 60 * 60 * 1000);
+  const yesterdayStart = businessDayBoundary(yesterdayUtc);
 
   const company = await prisma.company.create({
     data: {
@@ -255,7 +281,7 @@ async function createFixture() {
       status: 'active',
       totalAmountCents: 5000,
       totalCostCents: 2000,
-      soldAt: yesterdayUtc,
+      soldAt: yesterdayStart,
       items: {
         create: [
           {
@@ -380,7 +406,7 @@ async function createFixture() {
         eventType: 'entrada',
         amountCents: 4000,
         paymentMethod: 'dinheiro',
-        createdAt: yesterdayUtc,
+        createdAt: yesterdayStart,
       },
       {
         companyId: company.id,
@@ -388,7 +414,7 @@ async function createFixture() {
         eventType: 'retirada',
         amountCents: 500,
         paymentMethod: 'dinheiro',
-        createdAt: new Date(yesterdayUtc.getTime() + 30 * 60 * 1000),
+        createdAt: new Date(yesterdayStart.getTime() + 30 * 60 * 1000),
       },
       {
         companyId: company.id,

@@ -35,6 +35,12 @@ export function parseBusinessInstant(value: string): Date {
   return new Date(Math.max(candidate, adjusted));
 }
 
+export function businessDateBoundary(date: string, dayOffset = 0) {
+  const calendarDay = new Date(`${date}T00:00:00.000Z`);
+  calendarDay.setUTCDate(calendarDay.getUTCDate() + dayOffset);
+  return businessDayBoundary(calendarDay);
+}
+
 export function businessDayBoundary(calendarDay: Date) {
   return parseBusinessInstant(`${calendarDay.toISOString().slice(0, 10)}T00:00:00`);
 }

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type InventoryCount } from '@prisma/client';
 import { prisma } from '../../database/prisma';
+import { businessDateBoundary } from '../../shared/business-time';
 import { AppError } from '../../shared/http/app-error';
 import { effectivePermissionsForEmployee, roleFromMembershipRole, defaultPermissionsForRole } from '../employees/employee-permissions';
 import { setInventoryContext } from './inventory-context';
@@ -25,7 +26,13 @@ export class InventoryWorkspaceService {
     const where: Prisma.InventoryMovementWhereInput = { companyId,
       ...(q.productId ? { productId: q.productId } : {}), ...(q.productVariantId ? { productVariantId: q.productVariantId } : {}),
       ...(q.type ? { type: q.type } : {}), ...(q.origin ? { origin: q.origin } : {}),
-      ...((q.startDate || q.endDate) ? { createdAt: { ...(q.startDate ? { gte: new Date(q.startDate + 'T00:00:00Z') } : {}), ...(q.endDate ? { lt: new Date(new Date(q.endDate + 'T00:00:00Z').getTime() + 86400000) } : {}) } } : {}) };
+      ...(q.startDate || q.endDate ? {
+        createdAt: {
+          ...(q.startDate ? { gte: businessDateBoundary(q.startDate) } : {}),
+          ...(q.endDate ? { lt: businessDateBoundary(q.endDate, 1) } : {}),
+        },
+      } : {}),
+    };
     const [items, total] = await prisma.$transaction([
       prisma.inventoryMovement.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }), prisma.inventoryMovement.count({ where }),
     ]);
