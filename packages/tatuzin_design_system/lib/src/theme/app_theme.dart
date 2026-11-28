@@ -418,7 +418,7 @@ abstract final class AppTheme {
         headingRowColor: WidgetStatePropertyAll(colors.sectionBackground),
         headingTextStyle: text.titleSmall,
         dataTextStyle: text.bodyMedium,
-        dataRowMinHeight: 52,
+        dataRowMinHeight: 48,
       ),
     );
   }
