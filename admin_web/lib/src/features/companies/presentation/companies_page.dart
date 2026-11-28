@@ -303,6 +303,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 160,
               child: DropdownButtonFormField<bool?>(
+                isExpanded: true,
                 initialValue: _isActive,
                 decoration: const InputDecoration(labelText: 'Ativa'),
                 items: const [
@@ -319,6 +320,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 220,
               child: DropdownButtonFormField<String?>(
+                isExpanded: true,
                 initialValue: _licenseStatus,
                 decoration: const InputDecoration(labelText: 'Licenca'),
                 items: const [
@@ -350,6 +352,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 210,
               child: DropdownButtonFormField<bool?>(
+                isExpanded: true,
                 initialValue: _syncEnabled,
                 decoration: const InputDecoration(labelText: 'Sync'),
                 items: const [
@@ -377,6 +380,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 220,
               child: DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: _sortBy,
                 decoration: const InputDecoration(labelText: 'Ordenar por'),
                 items: const [
@@ -397,6 +401,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 210,
               child: DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: _sortDirection,
                 decoration: const InputDecoration(labelText: 'Direcao'),
                 items: const [
@@ -413,6 +418,7 @@ class _CompaniesFiltersState extends State<_CompaniesFilters> {
             SizedBox(
               width: 140,
               child: DropdownButtonFormField<int>(
+                isExpanded: true,
                 initialValue: _pageSize,
                 decoration: const InputDecoration(labelText: 'Por pagina'),
                 items: const [
