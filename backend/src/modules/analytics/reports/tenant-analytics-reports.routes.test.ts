@@ -1,3 +1,4 @@
+import { businessCalendarDay, businessDayBoundary } from '../../../shared/business-time';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
@@ -211,10 +212,7 @@ describe('tenant analytics reports routes', () => {
 });
 
 async function createTenantFixture(options?: { createLicense?: boolean }) {
-  const today = new Date();
-  const todayUtc = new Date(
-    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()),
-  );
+  const todayUtc = businessCalendarDay(new Date());
   const yesterdayUtc = new Date(todayUtc.getTime() - 24 * 60 * 60 * 1000);
 
   const company = await prisma.company.create({
@@ -308,7 +306,7 @@ async function createTenantFixture(options?: { createLicense?: boolean }) {
         status: 'active',
         totalAmountCents: 7000,
         totalCostCents: 3000,
-        soldAt: todayUtc,
+        soldAt: businessDayBoundary(todayUtc),
       },
       {
         companyId: company.id,
@@ -319,7 +317,7 @@ async function createTenantFixture(options?: { createLicense?: boolean }) {
         status: 'active',
         totalAmountCents: 5000,
         totalCostCents: 2000,
-        soldAt: yesterdayUtc,
+        soldAt: businessDayBoundary(yesterdayUtc),
       },
     ],
   });
