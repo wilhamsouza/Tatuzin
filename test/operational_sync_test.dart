@@ -1,3 +1,4 @@
+import 'package:tatuzin/app/core/utils/business_time.dart';
 import 'package:tatuzin/app/core/database/app_database.dart';
 import 'package:tatuzin/app/core/database/table_names.dart';
 import 'package:tatuzin/app/core/sync/app_snapshot_hydrator.dart';
@@ -488,7 +489,7 @@ void main() {
     );
 
     test('backoff nao ocupa limit e nao esconde eventos elegiveis', () async {
-      final now = DateTime(2026, 5, 5, 12);
+      final now = DateTime.utc(2026, 5, 5, 15);
       final appDatabase = _newIsolatedDatabase('backoff-limit');
       addTearDown(() async => _disposeIsolatedDatabase(appDatabase));
       final database = await appDatabase.database;
@@ -505,9 +506,9 @@ void main() {
         TableNames.operationalSyncEvents,
         {
           'status': OperationalSyncQueueStatus.failed.storageValue,
-          'next_retry_at': now
-              .add(const Duration(minutes: 10))
-              .toIso8601String(),
+          'next_retry_at': BusinessTime.wallIso(
+            BusinessTime.inZone(now.add(const Duration(minutes: 10))),
+          ).replaceFirst(RegExp(r'Z$'), ''),
           'attempt_count': 1,
         },
         where: 'id <= ?',
