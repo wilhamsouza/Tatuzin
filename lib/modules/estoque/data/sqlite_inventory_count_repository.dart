@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/database/app_database.dart';
@@ -39,7 +41,7 @@ class SqliteInventoryCountRepository {
     final database = await _databaseLoader();
     return database.transaction((txn) async {
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final sessionId = await txn.insert(TableNames.inventoryCountSessions, {
         'uuid': IdGenerator.next(),
         'name': normalizedName,
@@ -85,7 +87,7 @@ class SqliteInventoryCountRepository {
         requireEditable: true,
       );
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final existingRow = await _findExistingCountItemRow(
         txn,
         sessionId: input.sessionId,
@@ -198,7 +200,7 @@ class SqliteInventoryCountRepository {
         );
       }
 
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       final currentStockMil = currentItem['current_stock_mil'] as int? ?? 0;
       await txn.update(
         TableNames.inventoryCountItems,
@@ -242,7 +244,7 @@ class SqliteInventoryCountRepository {
         return item;
       }
 
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       await txn.update(
         TableNames.inventoryCountItems,
         {
@@ -279,7 +281,7 @@ class SqliteInventoryCountRepository {
         );
       }
 
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       await txn.update(
         TableNames.inventoryCountSessions,
         {
@@ -322,7 +324,7 @@ class SqliteInventoryCountRepository {
       _throwIfSessionHasPendingStaleItems(items);
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       for (final item in items) {
         await txn.update(
           TableNames.inventoryCountItems,
@@ -565,11 +567,11 @@ class SqliteInventoryCountRepository {
       uuid: row['uuid'] as String,
       name: row['name'] as String? ?? 'Inventario',
       status: inventoryCountSessionStatusFromStorage(row['status'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
       appliedAt: row['applied_at'] == null
           ? null
-          : DateTime.parse(row['applied_at'] as String),
+          : BusinessTime.parseInstant(row['applied_at'] as String),
       totalItems: row['total_items'] as int? ?? 0,
       itemsWithDifference: row['items_with_difference'] as int? ?? 0,
       surplusMil: row['surplus_mil'] as int? ?? 0,
@@ -596,8 +598,8 @@ class SqliteInventoryCountRepository {
       appliedFromSystemStockMil: row['applied_from_system_stock_mil'] as int?,
       staleAtApply: (row['stale_at_apply'] as int? ?? 0) == 1,
       notes: _cleanNullable(row['notes'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 

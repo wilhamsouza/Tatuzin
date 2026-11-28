@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/purchase_payment.dart';
 
@@ -20,7 +22,7 @@ class PurchasePaymentModel extends PurchasePayment {
       purchaseId: map['compra_id'] as int,
       amountCents: map['valor_centavos'] as int,
       paymentMethod: PaymentMethodX.fromDb(map['forma_pagamento'] as String),
-      createdAt: DateTime.parse(map['data_hora'] as String),
+      createdAt: BusinessTime.parseInstant(map['data_hora'] as String),
       notes: map['observacao'] as String?,
       cashMovementId: map['caixa_movimento_id'] as int?,
     );
@@ -33,7 +35,7 @@ class PurchasePaymentModel extends PurchasePayment {
       'compra_id': purchaseId,
       'valor_centavos': amountCents,
       'forma_pagamento': paymentMethod.dbValue,
-      'data_hora': createdAt.toIso8601String(),
+      'data_hora': createdAt.toUtc().toIso8601String(),
       'observacao': notes,
       'caixa_movimento_id': cashMovementId,
     };

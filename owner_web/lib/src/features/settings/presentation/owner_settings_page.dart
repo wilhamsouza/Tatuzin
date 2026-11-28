@@ -50,7 +50,9 @@ class OwnerSettingsPage extends ConsumerWidget {
                   ),
                   _InfoItem(
                     label: 'Próxima cobrança',
-                    value: OwnerFormatters.date(data.license.nextPaymentDate),
+                    value: OwnerFormatters.calendarDate(
+                      data.license.nextPaymentDate,
+                    ),
                   ),
                   _InfoItem(
                     label: 'Funcionários no plano',

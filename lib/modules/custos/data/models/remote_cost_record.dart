@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/cost_overview.dart';
 import '../../domain/entities/cost_status.dart';
@@ -47,7 +49,10 @@ class RemoteCostRecord {
       type: CostTypeX.fromDb(json['type'] as String? ?? 'variable'),
       category: json['category'] as String?,
       amountCents: _readInt(json['amountCents']),
-      referenceDate: _readDate(json['referenceDate']),
+      referenceDate: BusinessTime.parseDateOnly(
+        json['referenceDate'] as String? ??
+            BusinessTime.dateOnly(BusinessTime.calendarDay(DateTime.now())),
+      ),
       status: CostStatusX.fromDb(json['status'] as String? ?? 'pending'),
       isRecurring: json['isRecurring'] == true,
       paidAt: _readNullableDate(json['paidAt']),
@@ -66,7 +71,7 @@ class RemoteCostRecord {
       'type': type.dbValue,
       'category': category,
       'amountCents': amountCents,
-      'referenceDate': referenceDate.toUtc().toIso8601String(),
+      'referenceDate': BusinessTime.dateOnlyOnWire(referenceDate),
       'notes': notes,
       'isRecurring': isRecurring,
     };
@@ -107,14 +112,16 @@ class RemoteCostRecord {
   }
 
   static DateTime _readDate(Object? value) {
-    return DateTime.parse(value as String? ?? DateTime.now().toIso8601String());
+    return BusinessTime.parseInstant(
+      value as String? ?? DateTime.now().toUtc().toIso8601String(),
+    );
   }
 
   static DateTime? _readNullableDate(Object? value) {
     if (value is! String || value.trim().isEmpty) {
       return null;
     }
-    return DateTime.parse(value);
+    return BusinessTime.parseInstant(value);
   }
 
   static PaymentMethod? _paymentMethodFromRemote(String? value) {

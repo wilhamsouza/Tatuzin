@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/database/app_database.dart';
@@ -30,7 +32,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
     final database = await _appDatabase.database;
     return database.transaction<int>((txn) async {
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final orderUuid = IdGenerator.next();
       final orderId = await txn.insert(TableNames.pedidosOperacionais, {
         'uuid': orderUuid,
@@ -244,7 +246,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       );
     }
 
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
 
     await database.insert(
       TableNames.vendasPedidosOperacionais,
@@ -293,7 +295,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
           'cliente_identificador': _cleanNullable(input.customerIdentifier),
           'telefone_cliente': _cleanNullable(input.customerPhone),
           'observacao': _cleanNullable(input.notes),
-          'atualizado_em': now.toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [orderId],
@@ -328,7 +330,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         );
       }
 
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       await _createMissingStockReservations(
         txn,
         orderId: orderId,
@@ -351,7 +353,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         txn,
         order: _mapOrder(await _loadOrderRow(txn, orderId)),
         operation: 'update',
-        occurredAt: DateTime.parse(nowIso),
+        occurredAt: BusinessTime.parseInstant(nowIso),
       );
     });
   }
@@ -371,7 +373,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         return;
       }
 
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       final payload = <String, Object?>{
         'status': status.dbValue,
         'atualizado_em': nowIso,
@@ -383,7 +385,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
           break;
         case OperationalOrderStatus.open:
           payload['enviado_cozinha_em'] =
-              currentOrder.sentToKitchenAt?.toIso8601String() ?? nowIso;
+              currentOrder.sentToKitchenAt?.toUtc().toIso8601String() ?? nowIso;
           break;
         case OperationalOrderStatus.inPreparation:
           payload['em_preparo_em'] = nowIso;
@@ -414,7 +416,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         txn,
         order: _mapOrder(await _loadOrderRow(txn, orderId)),
         operation: 'update',
-        occurredAt: DateTime.parse(nowIso),
+        occurredAt: BusinessTime.parseInstant(nowIso),
       );
     });
   }
@@ -427,7 +429,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
   }) async {
     final database = await _appDatabase.database;
     await _requireOrder(database, orderId);
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
 
     await database.rawUpdate(
       '''
@@ -474,7 +476,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
 
     return database.transaction<int>((txn) async {
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final itemUuid = IdGenerator.next();
       final productIdentity = await _resolveOperationalProductRemoteIdentity(
         txn,
@@ -537,7 +539,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
 
     await database.transaction((txn) async {
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final productIdentity = await _resolveOperationalProductRemoteIdentity(
         txn,
         productId: input.productId,
@@ -597,7 +599,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
 
     await database.transaction((txn) async {
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final item = _mapItem(await _loadOrderItemRow(txn, orderItemId));
       await _enqueueOperationalOrderItemEvent(
         txn,
@@ -634,7 +636,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       );
     }
 
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final modifierId = await _insertModifier(
       database,
       orderItemId: orderItemId,
@@ -663,7 +665,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       );
     }
 
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     await database.transaction((txn) async {
       await txn.delete(
         TableNames.pedidosOperacionaisItemModificadores,
@@ -702,8 +704,8 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         lastSentAt: _parseDateTime(row['ticket_enviado_em']),
         lastFailureMessage: row['ticket_ultimo_erro'] as String?,
       ),
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       sentToKitchenAt: _parseDateTime(row['enviado_cozinha_em']),
       preparationStartedAt: _parseDateTime(row['em_preparo_em']),
       readyAt: _parseDateTime(row['pronto_em']),
@@ -743,8 +745,8 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       unitPriceCents: row['valor_unitario_centavos'] as int? ?? 0,
       subtotalCents: row['subtotal_centavos'] as int? ?? 0,
       notes: row['observacao'] as String?,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
     );
   }
 
@@ -760,8 +762,8 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       adjustmentTypeSnapshot: row['tipo_ajuste_snapshot'] as String,
       priceDeltaCents: row['preco_delta_centavos'] as int? ?? 0,
       quantity: row['quantidade'] as int? ?? 1,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
     );
   }
 
@@ -778,7 +780,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
     if (raw.isEmpty) {
       return null;
     }
-    return DateTime.parse(raw);
+    return BusinessTime.parseInstant(raw);
   }
 
   void _validateItemAmounts(OperationalOrderItemInput input) {
@@ -824,8 +826,8 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
       quantityMil: row['quantidade_mil'] as int,
       status: StockReservationStatusX.fromStorage(row['status'] as String),
       saleId: row['venda_id'] as int?,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       releasedAt: _parseDateTime(row['liberado_em']),
       convertedToSaleAt: _parseDateTime(row['convertido_em_venda_em']),
     );
@@ -861,14 +863,16 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
           'customerIdentifier': order.customerIdentifier,
           'customerPhone': order.customerPhone,
           'notes': order.notes,
-          'createdAt': order.createdAt.toIso8601String(),
-          'updatedAt': order.updatedAt.toIso8601String(),
-          'sentToKitchenAt': order.sentToKitchenAt?.toIso8601String(),
-          'preparationStartedAt': order.preparationStartedAt?.toIso8601String(),
-          'readyAt': order.readyAt?.toIso8601String(),
-          'deliveredAt': order.deliveredAt?.toIso8601String(),
-          'canceledAt': order.canceledAt?.toIso8601String(),
-          'closedAt': order.closedAt?.toIso8601String(),
+          'createdAt': order.createdAt.toUtc().toIso8601String(),
+          'updatedAt': order.updatedAt.toUtc().toIso8601String(),
+          'sentToKitchenAt': order.sentToKitchenAt?.toUtc().toIso8601String(),
+          'preparationStartedAt': order.preparationStartedAt
+              ?.toUtc()
+              .toIso8601String(),
+          'readyAt': order.readyAt?.toUtc().toIso8601String(),
+          'deliveredAt': order.deliveredAt?.toUtc().toIso8601String(),
+          'canceledAt': order.canceledAt?.toUtc().toIso8601String(),
+          'closedAt': order.closedAt?.toUtc().toIso8601String(),
         },
       ),
     );
@@ -927,8 +931,8 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
           'subtotalCents': item.subtotalCents,
           'totalCents': _nonNegativeCents(item.subtotalCents),
           'notes': item.notes,
-          'createdAt': item.createdAt.toIso8601String(),
-          'updatedAt': item.updatedAt.toIso8601String(),
+          'createdAt': item.createdAt.toUtc().toIso8601String(),
+          'updatedAt': item.updatedAt.toUtc().toIso8601String(),
         },
       ),
     );
@@ -991,10 +995,12 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
           'quantityMil': reservation.quantityMil,
           'status': reservation.status.storageValue,
           'saleId': reservation.saleId,
-          'createdAt': reservation.createdAt.toIso8601String(),
-          'updatedAt': reservation.updatedAt.toIso8601String(),
-          'releasedAt': reservation.releasedAt?.toIso8601String(),
-          'convertedToSaleAt': reservation.convertedToSaleAt?.toIso8601String(),
+          'createdAt': reservation.createdAt.toUtc().toIso8601String(),
+          'updatedAt': reservation.updatedAt.toUtc().toIso8601String(),
+          'releasedAt': reservation.releasedAt?.toUtc().toIso8601String(),
+          'convertedToSaleAt': reservation.convertedToSaleAt
+              ?.toUtc()
+              .toIso8601String(),
         },
       ),
     );
@@ -1307,7 +1313,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
             await _loadReservationRow(database, reservationId),
           ),
           operation: 'create',
-          occurredAt: DateTime.parse(nowIso),
+          occurredAt: BusinessTime.parseInstant(nowIso),
         );
       }
     }
@@ -1366,7 +1372,7 @@ class SqliteOperationalOrderRepository implements OperationalOrderRepository {
         database,
         reservation: _mapReservation(row),
         operation: 'update',
-        occurredAt: DateTime.parse(nowIso),
+        occurredAt: BusinessTime.parseInstant(nowIso),
       );
     }
   }

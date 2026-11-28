@@ -1,4 +1,5 @@
 import '../../domain/entities/report_filter.dart';
+import '../../../../app/core/utils/business_time.dart';
 
 class ReportGroupingSql {
   const ReportGroupingSql({
@@ -21,7 +22,10 @@ abstract final class ReportGroupingSupport {
   static ReportGroupingSql timeBucketSql(
     ReportGrouping grouping, {
     required String column,
+    required ReportFilter filter,
   }) {
+    column =
+        '(${BusinessTime.sqliteWallTime(column, filter.start, filter.endExclusive)})';
     switch (normalizeTimeSeries(grouping)) {
       case ReportGrouping.day:
         return ReportGroupingSql(

@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:convert';
 import 'cash_workspace_store.dart';
 import 'cash_workspace_remote.dart';
@@ -119,7 +121,7 @@ class SqliteCashRepository implements CashRepository {
       TableNames.caixaMovimentos,
       where: 'sessao_id = ?',
       whereArgs: [sessionId],
-      orderBy: 'criado_em DESC, id DESC',
+      orderBy: '${BusinessTime.sqliteOrderTime('criado_em')} DESC, id DESC',
     );
 
     return rows.map(_mapMovement).toList();
@@ -164,8 +166,8 @@ class SqliteCashRepository implements CashRepository {
       final values = <String, Object?>{
         'uuid': remote.localUuid,
         'usuario_id': null,
-        'aberta_em': remote.openedAt.toIso8601String(),
-        'fechada_em': remote.closedAt?.toIso8601String(),
+        'aberta_em': remote.openedAt.toUtc().toIso8601String(),
+        'fechada_em': remote.closedAt?.toUtc().toIso8601String(),
         'troco_inicial_centavos': remote.initialFloatCents,
         'aguardando_confirmacao_troco_inicial': 0,
         'total_entradas_dinheiro_centavos': 0,
@@ -237,7 +239,7 @@ class SqliteCashRepository implements CashRepository {
               TableNames.caixaSessoes,
               {
                 'status': CashSessionStatus.closed.dbValue,
-                'fechada_em': remote.closedAt!.toIso8601String(),
+                'fechada_em': remote.closedAt!.toUtc().toIso8601String(),
                 'aguardando_confirmacao_troco_inicial': 0,
               },
               where: 'id = ?',
@@ -322,7 +324,7 @@ class SqliteCashRepository implements CashRepository {
           remote.notes ?? '',
           paymentMethod: remote.paymentMethod,
         ),
-        'criado_em': remote.createdAt.toIso8601String(),
+        'criado_em': remote.createdAt.toUtc().toIso8601String(),
       };
 
       if (existing == null) {
@@ -447,7 +449,7 @@ class SqliteCashRepository implements CashRepository {
       final sessionId = await txn.insert(TableNames.caixaSessoes, {
         'uuid': sessionUuid,
         'usuario_id': _operationalContext.currentLocalUserId,
-        'aberta_em': now.toIso8601String(),
+        'aberta_em': now.toUtc().toIso8601String(),
         'fechada_em': null,
         'troco_inicial_centavos': initialFloatCents,
         'aguardando_confirmacao_troco_inicial': 0,
@@ -721,7 +723,7 @@ class SqliteCashRepository implements CashRepository {
       await txn.update(
         TableNames.caixaSessoes,
         {
-          'fechada_em': now.toIso8601String(),
+          'fechada_em': now.toUtc().toIso8601String(),
           'aguardando_confirmacao_troco_inicial': 0,
           'saldo_contado_centavos': countedBalanceCents,
           'diferenca_centavos': difference,
@@ -891,13 +893,13 @@ class SqliteCashRepository implements CashRepository {
           ? row['payment_remote_id'] as String?
           : null,
       description: PaymentMethodNoteCodec.clean(description),
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['criado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['criado_em'] as String),
       remoteId: row['event_remote_id'] as String?,
       syncStatus: syncStatusFromStorage(row['event_sync_status'] as String?),
       lastSyncedAt: row['event_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['event_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['event_last_synced_at'] as String),
     );
   }
 
@@ -985,8 +987,8 @@ class SqliteCashRepository implements CashRepository {
           'localId': session.id,
           'uuid': session.uuid,
           'operatorName': session.operatorName,
-          'openedAt': session.openedAt.toIso8601String(),
-          'closedAt': session.closedAt?.toIso8601String(),
+          'openedAt': session.openedAt.toUtc().toIso8601String(),
+          'closedAt': session.closedAt?.toUtc().toIso8601String(),
           'initialFloatCents': session.initialFloatCents,
           'awaitingInitialFloatConfirmation':
               session.awaitingInitialFloatConfirmation,
@@ -1039,7 +1041,7 @@ class SqliteCashRepository implements CashRepository {
           'type': type,
           'amountCents': amountCents,
           'description': description,
-          'createdAt': occurredAt.toIso8601String(),
+          'createdAt': occurredAt.toUtc().toIso8601String(),
         },
       ),
     );
@@ -1107,7 +1109,7 @@ class SqliteCashRepository implements CashRepository {
   ) async {
     final rows = await db.rawQuery('''
       ${_sessionSelectSql()}
-      ORDER BY sess.aberta_em DESC, sess.id DESC
+      ORDER BY ${BusinessTime.sqliteOrderTime('sess.aberta_em')} DESC, sess.id DESC
     ''');
     return Future.wait(rows.map((row) => _withEmployeePendingBalance(db, row)));
   }
@@ -1196,7 +1198,7 @@ class SqliteCashRepository implements CashRepository {
       LEFT JOIN ${TableNames.clientes} fiado_client
         ON fiado_client.id = fiado.cliente_id
       WHERE mov.sessao_id = ?
-      ORDER BY mov.criado_em DESC, mov.id DESC
+      ORDER BY ${BusinessTime.sqliteOrderTime('mov.criado_em')} DESC, mov.id DESC
     ''',
       [sessionId],
     );
@@ -1224,11 +1226,14 @@ class SqliteCashRepository implements CashRepository {
         ON vpo.venda_id = v.id
       LEFT JOIN ${TableNames.clientes} c ON c.id = v.cliente_id
       LEFT JOIN ${TableNames.fiado} f ON f.venda_id = v.id
-      WHERE v.data_venda >= ?
-        AND v.data_venda <= ?
-      ORDER BY v.data_venda DESC, v.id DESC
+      WHERE ${BusinessTime.sqliteWallComparison('v.data_venda', '>=')}
+        AND ${BusinessTime.sqliteWallComparison('v.data_venda', '<=')}
+      ORDER BY ${BusinessTime.sqliteOrderTime('v.data_venda')} DESC, v.id DESC
     ''',
-      [openedAt.toIso8601String(), periodEnd.toIso8601String()],
+      [
+        ...BusinessTime.sqliteInstantArguments(openedAt),
+        ...BusinessTime.sqliteInstantArguments(periodEnd),
+      ],
     );
 
     if (saleRows.isEmpty) {
@@ -1322,10 +1327,10 @@ class SqliteCashRepository implements CashRepository {
       userId: row['usuario_id'] as int?,
       operatorName:
           userName ?? notesPayload.operatorName ?? fallbackOperatorName,
-      openedAt: DateTime.parse(row['aberta_em'] as String),
+      openedAt: BusinessTime.parseInstant(row['aberta_em'] as String),
       closedAt: row['fechada_em'] == null
           ? null
-          : DateTime.parse(row['fechada_em'] as String),
+          : BusinessTime.parseInstant(row['fechada_em'] as String),
       initialFloatCents: row['troco_inicial_centavos'] as int? ?? 0,
       awaitingInitialFloatConfirmation:
           (row['aguardando_confirmacao_troco_inicial'] as int? ?? 0) == 1,
@@ -1373,7 +1378,7 @@ class SqliteCashRepository implements CashRepository {
       referenceId: _stringFromDb(row['referencia_id']),
       amountCents: row['valor_centavos'] as int,
       description: PaymentMethodNoteCodec.clean(description),
-      createdAt: DateTime.parse(row['criado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
       paymentMethod: PaymentMethodNoteCodec.parse(description),
     );
   }
@@ -1442,19 +1447,19 @@ class SqliteCashRepository implements CashRepository {
           row['valor_recebido_imediato_centavos'] as int? ??
           row['valor_final_centavos'] as int? ??
           0,
-      soldAt: DateTime.parse(row['data_venda'] as String),
+      soldAt: BusinessTime.parseInstant(row['data_venda'] as String),
       clientId: row['cliente_id'] as int?,
       clientName: row['cliente_nome'] as String?,
       notes: row['observacao'] as String?,
       cancelledAt: row['cancelada_em'] == null
           ? null
-          : DateTime.parse(row['cancelada_em'] as String),
+          : BusinessTime.parseInstant(row['cancelada_em'] as String),
       fiadoId: row['fiado_id'] as int?,
       fiadoStatus: row['fiado_status'] as String?,
       fiadoOpenCents: row['fiado_valor_aberto_centavos'] as int?,
       fiadoDueDate: row['fiado_vencimento'] == null
           ? null
-          : DateTime.parse(row['fiado_vencimento'] as String),
+          : BusinessTime.parseDateOnly(row['fiado_vencimento'] as String),
     );
   }
 

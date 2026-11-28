@@ -845,7 +845,7 @@ class _TasksSurface extends StatelessWidget {
                     (task) => _RecordCard(
                       title: task.title,
                       subtitle:
-                          '${AdminFormatters.formatCrmTaskStatus(task.status)} | prazo ${AdminFormatters.formatDate(task.dueAt)}',
+                          '${AdminFormatters.formatCrmTaskStatus(task.status)} | prazo ${AdminFormatters.formatCalendarDate(task.dueAt)}',
                       body: task.description ?? 'Sem descricao complementar.',
                       trailing: Chip(
                         label: Text(

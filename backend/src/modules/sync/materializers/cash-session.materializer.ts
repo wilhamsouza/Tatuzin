@@ -1,3 +1,4 @@
+import { parseBusinessInstant } from '../../../shared/business-time';
 import { openingDetailsSchema, closingDetailsSchema, validateCashV2Count, cashMetadataEqual } from './cash-session-v2';
 import {
   asRecord,
@@ -405,7 +406,7 @@ export class CashSessionMaterializer {
       return { value: null, invalid: false };
     }
 
-    const value = new Date(raw);
+    const value = parseBusinessInstant(raw);
     if (Number.isNaN(value.getTime())) {
       return { value: null, invalid: true };
     }

@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import '../../../app/core/app_context/app_operational_context.dart';
 import '../../../app/core/app_context/record_identity.dart';
 import '../../../app/core/database/app_database.dart';
@@ -88,7 +90,7 @@ class SqliteFiadoRepository implements FiadoRepository {
 
     AppLogger.info('[FiadoSQLite] fetchDetail entries query started');
     final entryRows = await database.rawQuery(
-      'SELECT l.*, $_receiptStatus AS sync_status $_receiptJoin WHERE l.fiado_id=? ORDER BY l.data_lancamento DESC,l.id DESC',
+      'SELECT l.*, $_receiptStatus AS sync_status $_receiptJoin WHERE l.fiado_id=? ORDER BY ${BusinessTime.sqliteOrderTime('l.data_lancamento')} DESC,l.id DESC',
       [fiadoId],
     );
     AppLogger.info(
@@ -155,7 +157,7 @@ class SqliteFiadoRepository implements FiadoRepository {
       }
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final appliedPaymentCents = input.amountCents > openCents
           ? openCents
           : input.amountCents;
@@ -335,9 +337,9 @@ class SqliteFiadoRepository implements FiadoRepository {
 
     if (overdueOnly) {
       buffer.write(
-        " AND f.status IN ('pendente', 'parcial') AND f.vencimento < ?",
+        " AND f.status IN ('pendente', 'parcial') AND substr(f.vencimento, 1, 10) < ?",
       );
-      args.add(DateTime.now().toIso8601String());
+      args.add(BusinessTime.dateOnly(BusinessTime.calendarDay(DateTime.now())));
     }
 
     final trimmedQuery = query.trim();
@@ -376,13 +378,13 @@ class SqliteFiadoRepository implements FiadoRepository {
           : row['confirmed_open_cents'] as int?,
       pendingCents: row['pending_cents'] as int,
       disputedCents: row['disputed_cents'] as int,
-      dueDate: DateTime.parse(row['vencimento'] as String),
+      dueDate: BusinessTime.parseDateOnly(row['vencimento'] as String),
       status: row['status'] as String,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       settledAt: row['quitado_em'] == null
           ? null
-          : DateTime.parse(row['quitado_em'] as String),
+          : BusinessTime.parseInstant(row['quitado_em'] as String),
       receiptNumber: row['numero_cupom'] as String,
     );
   }
@@ -397,7 +399,7 @@ class SqliteFiadoRepository implements FiadoRepository {
       syncStatus: row['sync_status'] as String?,
       entryType: row['tipo_lancamento'] as String,
       amountCents: row['valor_centavos'] as int,
-      registeredAt: DateTime.parse(row['data_lancamento'] as String),
+      registeredAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
       notes: PaymentMethodNoteCodec.clean(notes),
       cashMovementId: row['caixa_movimento_id'] as int?,
       paymentMethod: PaymentMethodNoteCodec.parse(notes),
@@ -454,13 +456,13 @@ class SqliteFiadoRepository implements FiadoRepository {
       amountCents: row['valor_centavos'] as int,
       paymentMethod: PaymentMethodNoteCodec.parse(notes) ?? PaymentMethod.cash,
       notes: PaymentMethodNoteCodec.clean(notes),
-      createdAt: DateTime.parse(row['data_lancamento'] as String),
-      updatedAt: DateTime.parse(row['data_lancamento'] as String),
+      createdAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
+      updatedAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
       remoteId: row['payment_remote_id'] as String?,
       syncStatus: syncStatusFromStorage(row['payment_sync_status'] as String?),
       lastSyncedAt: row['payment_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['payment_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['payment_last_synced_at'] as String),
     );
   }
 

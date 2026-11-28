@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:async';
 
 import 'package:sqflite/sqflite.dart';
@@ -265,7 +267,7 @@ class SqliteInventoryRepository implements InventoryRepository {
       costCents: row['cost_cents'] as int? ?? 0,
       salePriceCents: row['sale_price_cents'] as int? ?? 0,
       isActive: (row['is_active'] as int? ?? 1) == 1,
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -289,8 +291,8 @@ class SqliteInventoryRepository implements InventoryRepository {
       referenceId: row['reference_id'] as int?,
       reason: _cleanNullable(row['reason'] as String?),
       notes: _cleanNullable(row['notes'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 

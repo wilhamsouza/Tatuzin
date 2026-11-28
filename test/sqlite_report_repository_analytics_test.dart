@@ -73,6 +73,52 @@ void main() {
     expect(points.first.bucketEndExclusive, DateTime(2026, 4, 18));
   });
 
+  test(
+    'relatório separa os meses no limite comercial com SQLite misto',
+    () async {
+      for (final (id, timestamp) in [
+        (1, '2026-12-01T02:59:59.999Z'),
+        (4, '2026-12-01T00:00:00-03:00'),
+        (5, '2026-11-30T23:59:58.500'),
+      ]) {
+        await database.update(
+          TableNames.vendas,
+          {'data_venda': timestamp},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      final november = ReportFilter(
+        start: DateTime(2026, 11),
+        endExclusive: DateTime(2026, 12),
+        grouping: ReportGrouping.month,
+      );
+      final december = ReportFilter(
+        start: DateTime(2026, 12),
+        endExclusive: DateTime(2027),
+        grouping: ReportGrouping.month,
+      );
+      final before = await repository.fetchOverview(filter: november);
+      final after = await repository.fetchOverview(filter: december);
+      expect((before.salesCount, before.netSalesCents), (2, 12000));
+      expect((after.salesCount, after.netSalesCents), (1, 7000));
+      expect(
+        (await repository.fetchSalesTrend(filter: november)).single.bucketStart,
+        DateTime(2026, 11),
+      );
+      expect(
+        (await repository.fetchSalesTrend(filter: december)).single.bucketStart,
+        DateTime(2026, 12),
+      );
+      expect(
+        (await repository.fetchSalesTrend(
+          filter: november.copyWith(grouping: ReportGrouping.day),
+        )).single.bucketStart,
+        DateTime(2026, 11, 30),
+      );
+    },
+  );
+
   test('top products ordena por receita e ignora venda cancelada', () async {
     final products = await repository.fetchTopProducts(
       filter: dailyFilter,

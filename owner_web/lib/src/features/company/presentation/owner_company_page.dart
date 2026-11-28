@@ -59,7 +59,9 @@ class OwnerCompanyPage extends ConsumerWidget {
                   ),
                   _InfoItem(
                     label: 'Proxima cobranca',
-                    value: OwnerFormatters.date(data.license.nextPaymentDate),
+                    value: OwnerFormatters.calendarDate(
+                      data.license.nextPaymentDate,
+                    ),
                   ),
                 ],
               ),

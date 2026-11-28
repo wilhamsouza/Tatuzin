@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../app_context/record_identity.dart';
@@ -282,12 +284,12 @@ class SqliteSyncMetadataRepository {
       'remote_id': remoteId,
       'sync_status': status.storageValue,
       'origin': recordOriginToStorage(origin),
-      'created_at': createdAt.toIso8601String(),
-      'updated_at': updatedAt.toIso8601String(),
-      'last_synced_at': lastSyncedAt?.toIso8601String(),
+      'created_at': createdAt.toUtc().toIso8601String(),
+      'updated_at': updatedAt.toUtc().toIso8601String(),
+      'last_synced_at': lastSyncedAt?.toUtc().toIso8601String(),
       'last_error': lastError,
       'last_error_type': lastErrorType,
-      'last_error_at': lastErrorAt?.toIso8601String(),
+      'last_error_at': lastErrorAt?.toUtc().toIso8601String(),
     };
 
     final existing = await findByLocalId(
@@ -319,19 +321,19 @@ class SqliteSyncMetadataRepository {
         origin: recordOriginFromStorage(row['origin'] as String?),
         lastSyncedAt: row['last_synced_at'] == null
             ? null
-            : DateTime.parse(row['last_synced_at'] as String),
+            : BusinessTime.parseInstant(row['last_synced_at'] as String),
       ),
       status: syncStatusFromStorage(row['sync_status'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
       lastSyncedAt: row['last_synced_at'] == null
           ? null
-          : DateTime.parse(row['last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['last_synced_at'] as String),
       lastError: row['last_error'] as String?,
       lastErrorType: row['last_error_type'] as String?,
       lastErrorAt: row['last_error_at'] == null
           ? null
-          : DateTime.parse(row['last_error_at'] as String),
+          : BusinessTime.parseInstant(row['last_error_at'] as String),
     );
   }
 }

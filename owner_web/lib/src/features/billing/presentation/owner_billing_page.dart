@@ -83,7 +83,9 @@ class OwnerBillingPage extends ConsumerWidget {
                     children: [
                       _BillingInfo(
                         label: 'Próxima cobrança',
-                        value: OwnerFormatters.date(data.nextPaymentDate),
+                        value: OwnerFormatters.calendarDate(
+                          data.nextPaymentDate,
+                        ),
                       ),
                       _BillingInfo(
                         label: 'Fim do período atual',
@@ -191,7 +193,7 @@ class OwnerBillingPage extends ConsumerWidget {
                         ),
                         subtitle: Text(
                           '${OwnerFormatters.status(invoice.status)} • '
-                          'Vencimento ${OwnerFormatters.date(invoice.dueAt)}',
+                          'Vencimento ${OwnerFormatters.calendarDate(invoice.dueAt)}',
                         ),
                         trailing: invoice.invoiceUrl == null
                             ? null

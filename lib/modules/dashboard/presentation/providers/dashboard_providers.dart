@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/core/database/app_database.dart';
@@ -16,8 +17,7 @@ import '../../domain/repositories/operational_dashboard_repository.dart';
 
 final dashboardDayProvider = Provider<DateTime>((ref) {
   ref.watch(appDataRefreshProvider);
-  final now = DateTime.now();
-  return DateTime(now.year, now.month, now.day);
+  return BusinessTime.calendarDay(DateTime.now());
 });
 
 // Independent filters: opening the home must not reset a report in another tab.

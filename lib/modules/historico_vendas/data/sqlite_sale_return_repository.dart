@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:math' as math;
 
 import 'package:sqflite/sqflite.dart';
@@ -106,7 +108,7 @@ class SqliteSaleReturnRepository {
             replacementSaleId: row['replacement_sale_id'] as int?,
             replacementSaleReceiptNumber:
                 row['replacement_receipt_number'] as String?,
-            createdAt: DateTime.parse(row['created_at'] as String),
+            createdAt: BusinessTime.parseInstant(row['created_at'] as String),
             items:
                 itemsByReturnId[row['id'] as int] ??
                 const <SaleReturnItemRecord>[],
@@ -183,7 +185,7 @@ class SqliteSaleReturnRepository {
         for (final row in saleItemRows) row['id'] as int: row,
       };
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final receiptNumber = saleRow['numero_cupom'] as String? ?? '';
       final clientId = saleRow['cliente_id'] as int?;
       final cleanedReason = _cleanNullable(input.reason);
@@ -219,7 +221,7 @@ class SqliteSaleReturnRepository {
           entity: 'saleCustomerLock',
           operation: 'append',
           entityLocalId: '${saleRow['uuid']}',
-          occurredAt: DateTime.parse(nowIso),
+          occurredAt: BusinessTime.parseInstant(nowIso),
           payload: {'saleUuid': saleRow['uuid']},
         );
         await txn.insert(TableNames.operationalSyncEvents, {

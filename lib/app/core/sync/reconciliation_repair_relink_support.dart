@@ -50,12 +50,12 @@ class ReconciliationRepairRelinkSupport {
         'last_error': null,
         'last_error_type': null,
         'locked_at': null,
-        'updated_at': touchedAt.toIso8601String(),
+        'updated_at': touchedAt.toUtc().toIso8601String(),
         'last_processed_at': queueStatus == SyncQueueStatus.synced
-            ? touchedAt.toIso8601String()
+            ? touchedAt.toUtc().toIso8601String()
             : null,
         'remote_updated_at': queueStatus == SyncQueueStatus.synced
-            ? touchedAt.toIso8601String()
+            ? touchedAt.toUtc().toIso8601String()
             : null,
         'conflict_reason': null,
       },

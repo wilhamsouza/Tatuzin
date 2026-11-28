@@ -503,7 +503,9 @@ class _CashReportContent extends ConsumerWidget {
                                       ),
                                     ),
                                     DataCell(
-                                      Text(OwnerFormatters.date(item.openedAt)),
+                                      Text(
+                                        OwnerFormatters.dateTime(item.openedAt),
+                                      ),
                                     ),
                                     DataCell(Text(item.statusLabel)),
                                     DataCell(
@@ -604,7 +606,9 @@ class _CashSessionTile extends StatelessWidget {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
-          Text('${item.statusLabel} • ${OwnerFormatters.date(item.openedAt)}'),
+          Text(
+            '${item.statusLabel} • ${OwnerFormatters.dateTime(item.openedAt)}',
+          ),
           Text(
             'Vendas: ${OwnerFormatters.moneyFromCents(item.totalSoldCents)} • ${item.salesCount} vendas',
           ),
@@ -675,13 +679,13 @@ class _CashDetail extends ConsumerWidget {
             ),
             _CashFact(
               label: 'Abertura',
-              value: OwnerFormatters.date(detail.session.openedAt),
+              value: OwnerFormatters.dateTime(detail.session.openedAt),
             ),
             _CashFact(
               label: 'Fechamento',
               value: detail.session.closedAt == null
                   ? 'Em aberto'
-                  : OwnerFormatters.date(detail.session.closedAt),
+                  : OwnerFormatters.dateTime(detail.session.closedAt),
             ),
             _CashFact(
               label: 'Fundo de abertura',
@@ -961,7 +965,7 @@ class _DivergenceReview extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  '${OwnerFormatters.date(entry['createdAt'] as String?)} • ${entry['authorName'] ?? 'Responsável não informado'} • ${entry['status'] == 'REVIEWED' ? 'Conferida' : 'Pendente'}\n${entry['justification'] ?? ''}',
+                  '${OwnerFormatters.dateTime(entry['createdAt'] as String?)} • ${entry['authorName'] ?? 'Responsável não informado'} • ${entry['status'] == 'REVIEWED' ? 'Conferida' : 'Pendente'}\n${entry['justification'] ?? ''}',
                 ),
               ),
           ],
@@ -1165,7 +1169,7 @@ class _SaleTile extends ConsumerWidget {
         key: PageStorageKey('cash-sale-$sessionId-${sale.id}'),
         title: Text('Venda ${sale.receiptNumber ?? sale.shortId}'),
         subtitle: Text(
-          '${OwnerFormatters.date(sale.soldAt)} • ${sale.paymentMethod} • ${sale.statusLabel}\n${OwnerFormatters.moneyFromCents(sale.totalAmountCents)}',
+          '${OwnerFormatters.dateTime(sale.soldAt)} • ${sale.paymentMethod} • ${sale.statusLabel}\n${OwnerFormatters.moneyFromCents(sale.totalAmountCents)}',
         ),
 
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -1275,7 +1279,7 @@ class _MovementsList extends StatelessWidget {
                     leading: const Icon(Icons.history_rounded),
                     title: Text(movement.title),
                     subtitle: Text(
-                      '${OwnerFormatters.date(movement.createdAt)} • ${movement.paymentMethod}\n${movement.notes ?? 'Sem observação'}\n${OwnerFormatters.moneyFromCents(movement.amountCents)}',
+                      '${OwnerFormatters.dateTime(movement.createdAt)} • ${movement.paymentMethod}\n${movement.notes ?? 'Sem observação'}\n${OwnerFormatters.moneyFromCents(movement.amountCents)}',
                     ),
                   ),
               ],
@@ -1294,7 +1298,7 @@ void _showReceiptDialog(BuildContext context, OwnerCashSessionSale sale) {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('Data: ${OwnerFormatters.date(sale.soldAt)}'),
+            Text('Data: ${OwnerFormatters.dateTime(sale.soldAt)}'),
             Text('Cliente: ${sale.customerName ?? 'Nao informado'}'),
             Text('Forma: ${sale.paymentMethod}'),
             const SizedBox(height: 12),

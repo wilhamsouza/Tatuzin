@@ -152,7 +152,7 @@ class _RecentSalesList extends StatelessWidget {
             contentPadding: EdgeInsets.zero,
             title: Text(_saleTitle(sale)),
             subtitle: Text(
-              '${sale.paymentMethod} - ${OwnerFormatters.date(sale.soldAt)}',
+              '${sale.paymentMethod} - ${OwnerFormatters.dateTime(sale.soldAt)}',
             ),
             trailing: Text(
               OwnerFormatters.moneyFromCents(sale.totalAmountCents),

@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../../app/core/database/table_names.dart';
@@ -100,7 +102,7 @@ class SaleItemPersistenceSupport {
 
     for (final item in items) {
       final snapshot = snapshots[_snapshotKey(item)]!;
-      final changedAt = DateTime.parse(soldAtIso);
+      final changedAt = BusinessTime.parseInstant(soldAtIso);
       final change = await InventoryBalanceSupport.applyStockDelta(
         txn,
         productId: item.productId,

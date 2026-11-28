@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import '../../../app/core/sync/operational_sync_event.dart';
 import '../../../app/core/sync/sqlite_operational_sync_queue_repository.dart';
 import 'package:sqflite/sqflite.dart';
@@ -23,7 +25,7 @@ abstract final class CashDatabaseSupport {
     where:
         "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
     whereArgs: [CashSessionStatus.open.dbValue],
-    orderBy: 'aberta_em DESC, id DESC',
+    orderBy: '${BusinessTime.sqliteOrderTime('aberta_em')} DESC, id DESC',
   );
 
   static Future<bool> hasOpenLegacySession(DatabaseExecutor db) async {
@@ -151,7 +153,7 @@ abstract final class CashDatabaseSupport {
       );
     }
 
-    final openedAtIso = timestamp.toIso8601String();
+    final openedAtIso = timestamp.toUtc().toIso8601String();
     final uuid = IdGenerator.next();
     final id = await db.insert(TableNames.caixaSessoes, {
       'uuid': uuid,
@@ -252,7 +254,7 @@ abstract final class CashDatabaseSupport {
         description ?? type.label,
         paymentMethod: paymentMethod,
       ),
-      'criado_em': timestamp.toIso8601String(),
+      'criado_em': timestamp.toUtc().toIso8601String(),
     });
 
     // These financial writers used to enqueue only legacy sync records. Keep
@@ -289,7 +291,7 @@ abstract final class CashDatabaseSupport {
               paymentMethod: paymentMethod,
             ),
             'paymentMethod': paymentMethod?.dbValue,
-            'createdAt': timestamp.toIso8601String(),
+            'createdAt': timestamp.toUtc().toIso8601String(),
           },
         ),
       );

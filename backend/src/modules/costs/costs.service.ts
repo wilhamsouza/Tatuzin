@@ -4,6 +4,7 @@ import { hasEmployeePermission } from '../employees/employee-permissions';
 import type { Cost, Prisma } from '@prisma/client';
 
 import { prisma } from '../../database/prisma';
+import { businessCalendarDay, businessDayBoundary } from '../../shared/business-time';
 import { AppError } from '../../shared/http/app-error';
 import { toPaginationParams } from '../../shared/http/pagination';
 import type {
@@ -38,7 +39,9 @@ export class CostsService {
 
   async summaryForCompany(companyId: string, query: CostSummaryQueryInput) {
     const { start, end } = this.resolveRange(query);
-    const today = this.startOfDay(new Date());
+    const instantStart = businessDayBoundary(start);
+    const instantEnd = businessDayBoundary(end);
+    const today = businessCalendarDay(new Date());
 
     const costs = await prisma.cost.findMany({
       where: {
@@ -52,8 +55,8 @@ export class CostsService {
           },
           {
             paidAt: {
-              gte: start,
-              lt: end,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
         ],
@@ -81,8 +84,8 @@ export class CostsService {
         if (
           cost.status === 'paid' &&
           cost.paidAt != null &&
-          cost.paidAt >= start &&
-          cost.paidAt < end
+          cost.paidAt >= instantStart &&
+          cost.paidAt < instantEnd
         ) {
           if (cost.type === 'fixed') {
             summary.paidFixedThisMonthCents += cost.amountCents;
@@ -297,7 +300,7 @@ export class CostsService {
       where.status = 'pending';
       where.referenceDate = {
         ...((where.referenceDate as Prisma.DateTimeFilter | undefined) ?? {}),
-        lt: this.startOfDay(new Date()),
+        lt: businessCalendarDay(new Date()),
       };
     }
 
@@ -305,7 +308,7 @@ export class CostsService {
   }
 
   private resolveRange(query: CostSummaryQueryInput) {
-    const now = new Date();
+    const now = businessCalendarDay(new Date());
     const start =
       query.startDate == null
         ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
@@ -315,12 +318,6 @@ export class CostsService {
         ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
         : new Date(query.endDate);
     return { start, end };
-  }
-
-  private startOfDay(date: Date) {
-    return new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-    );
   }
 
   private mergeNotes(current: string | null, next: string | null) {

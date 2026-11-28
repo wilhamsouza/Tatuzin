@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
@@ -37,7 +39,7 @@ class SqliteSyncAuditRepository {
       'event_type': eventType.storageValue,
       'message': message,
       'details_json': details == null ? null : jsonEncode(details),
-      'created_at': timestamp.toIso8601String(),
+      'created_at': timestamp.toUtc().toIso8601String(),
     });
 
     await _trimRetention(db);
@@ -99,7 +101,7 @@ class SqliteSyncAuditRepository {
       details: detailsJson == null || detailsJson.trim().isEmpty
           ? null
           : jsonDecode(detailsJson) as Map<String, dynamic>,
-      createdAt: DateTime.parse(row['created_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
     );
   }
 }

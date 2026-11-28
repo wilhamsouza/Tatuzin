@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../clientes/data/central_checkout_credit.dart';
@@ -198,7 +200,7 @@ class SqliteSaleRepository implements SaleRepository {
       );
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final affectedSupplyIds =
           await SupplyInventorySupport.reverseSaleConsumption(
             txn,
@@ -421,7 +423,7 @@ class SqliteSaleRepository implements SaleRepository {
           featureKey: featureKey,
           localId: saleId,
           localUuid: saleRow['uuid'] as String,
-          createdAt: DateTime.parse(saleRow['data_venda'] as String),
+          createdAt: BusinessTime.parseInstant(saleRow['data_venda'] as String),
           updatedAt: now,
         );
         await _syncQueueRepository.enqueueMutation(
@@ -478,7 +480,7 @@ class SqliteSaleRepository implements SaleRepository {
     String? inventoryNotes,
   }) async {
     final now = DateTime.now();
-    final nowIso = now.toIso8601String();
+    final nowIso = now.toUtc().toIso8601String();
     final totalCents = input.itemsTotalCents;
     final finalCents = input.finalTotalCents;
     final creditUsedCents = input.customerCreditUsedCents;
@@ -641,7 +643,7 @@ class SqliteSaleRepository implements SaleRepository {
         'localUuid': fiadoUuid,
         'openingUuid': openingUuid,
         'originalCents': finalCents,
-        'dueAt': input.dueDate!.toIso8601String(),
+        'dueAt': BusinessTime.dateOnlyOnWire(input.dueDate!),
         'openedAt': nowIso,
       };
       fiadoId = await txn.insert(TableNames.fiado, {
@@ -650,7 +652,7 @@ class SqliteSaleRepository implements SaleRepository {
         'cliente_id': input.clientId,
         'valor_original_centavos': finalCents,
         'valor_aberto_centavos': finalCents,
-        'vencimento': input.dueDate!.toIso8601String(),
+        'vencimento': BusinessTime.dateOnly(input.dueDate!),
         'status': 'pendente',
         'criado_em': nowIso,
         'atualizado_em': nowIso,
@@ -829,7 +831,7 @@ class SqliteSaleRepository implements SaleRepository {
               if (paymentMovementUuid != null)
                 'paymentUuid': paymentMovementUuid,
             },
-          'soldAt': occurredAt.toIso8601String(),
+          'soldAt': occurredAt.toUtc().toIso8601String(),
           'notes': SaleValidationSupport.cleanNullable(input.notes),
         },
       ),
@@ -917,7 +919,7 @@ class SqliteSaleRepository implements SaleRepository {
             'receiptNumber': receiptNumber,
             'paymentMethod': input.paymentMethod.dbValue,
             'amountCents': input.immediateReceivedCents,
-            'occurredAt': occurredAt.toIso8601String(),
+            'occurredAt': occurredAt.toUtc().toIso8601String(),
           },
         ),
       );
@@ -969,7 +971,7 @@ class SqliteSaleRepository implements SaleRepository {
             'quantityDeltaMil': change.quantityDeltaMil,
             'stockBeforeMil': change.stockBeforeMil,
             'stockAfterMil': change.stockAfterMil,
-            'occurredAt': occurredAt.toIso8601String(),
+            'occurredAt': occurredAt.toUtc().toIso8601String(),
           },
         ),
       );

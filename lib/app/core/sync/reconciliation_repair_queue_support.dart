@@ -23,7 +23,7 @@ class ReconciliationRepairQueueSupport {
         'last_error_type': null,
         'next_retry_at': null,
         'locked_at': null,
-        'updated_at': touchedAt.toIso8601String(),
+        'updated_at': touchedAt.toUtc().toIso8601String(),
         'conflict_reason': null,
       },
       where: 'feature_key = ? AND entity_type = ? AND local_entity_id = ?',

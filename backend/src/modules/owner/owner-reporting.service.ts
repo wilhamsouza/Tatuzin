@@ -1,3 +1,4 @@
+import { businessCalendarDay, businessDateKey, businessDayBoundary, businessTimeZone } from '../../shared/business-time';
 import { asRecord } from '../sync/materializers/payload-utils';
 import { pendingCashReconciliation } from '../cash/cash-financial-review';
 import { cashReceiptSummary } from "../cash/cash-receipt-summary";
@@ -28,7 +29,6 @@ const DEFAULT_DAYS = 30;
 const MAX_DAYS = 90;
 const INACTIVE_CUSTOMER_DAYS = 90;
 const LOW_STOCK_THRESHOLD_MIL = 1000;
-const OWNER_REPORT_TIMEZONE = 'UTC';
 const CATEGORY_PRODUCT_SCAN_LIMIT = 250;
 
 type OwnerDateRange = {
@@ -94,13 +94,13 @@ type StockReportItem = {
 
 export class OwnerReportingService {
   async getBusinessDashboard(context: AppContext) {
-    const today = startOfUtcDay(new Date());
+    const today = businessCalendarDay(new Date());
     const tomorrow = addDays(today, 1);
     const monthStart = startOfUtcMonth(today);
     const period = {
       startDate: formatDateOnly(monthStart),
       endDate: formatDateOnly(addDays(tomorrow, -1)),
-      timezone: OWNER_REPORT_TIMEZONE,
+      timezone: businessTimeZone,
     };
 
     const [
@@ -111,8 +111,8 @@ export class OwnerReportingService {
       products,
       employees,
     ] = await Promise.all([
-      this.aggregateSales(context.company.id, today, tomorrow),
-      this.aggregateSales(context.company.id, monthStart, tomorrow),
+      this.aggregateSales(context.company.id, businessDayBoundary(today), businessDayBoundary(tomorrow)),
+      this.aggregateSales(context.company.id, businessDayBoundary(monthStart), businessDayBoundary(tomorrow)),
       this.buildReceivablesSummary(context.company.id),
       this.getCrmSummary(context, { limit: 5 }),
       this.getStockSummary(context, { page: 1, pageSize: 10, limit: 5 }),
@@ -375,8 +375,8 @@ export class OwnerReportingService {
     const customers = await this.loadCustomerCommercialSummaries(
       context.company.id,
     );
-    const monthStart = startOfUtcMonth(new Date());
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const monthStart = businessDayBoundary(startOfUtcMonth(businessCalendarDay(new Date())));
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const activeCustomers = customers.filter((customer) =>
       isCustomerActive(customer.summary, inactiveCutoff),
     );
@@ -412,7 +412,7 @@ export class OwnerReportingService {
     context: AppContext,
     query: OwnerCrmCustomersQueryInput,
   ) {
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const search = query.search.trim().toLocaleLowerCase('pt-BR');
     const customers = (await this.loadCustomerCommercialSummaries(
       context.company.id,
@@ -451,7 +451,7 @@ export class OwnerReportingService {
   }
 
   async getCrmCustomerDetail(context: AppContext, customerId: string) {
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const customer = await this.loadSingleCustomerCommercialSummary(
       context.company.id,
       customerId,
@@ -528,7 +528,7 @@ export class OwnerReportingService {
     const items = await this.buildReceivableItems(context.company.id);
     const receivedThisMonthCents = await this.sumFiadoPaymentsSince(
       context.company.id,
-      startOfUtcMonth(new Date()),
+      businessDayBoundary(startOfUtcMonth(businessCalendarDay(new Date()))),
     );
     const filtered = items.filter((item) => {
       if (query.status === 'all') {
@@ -1060,15 +1060,15 @@ export class OwnerReportingService {
     startDate?: string;
     endDate?: string;
   }): OwnerDateRange {
-    const today = startOfUtcDay(new Date());
+    const today = businessCalendarDay(new Date());
     const defaultEndExclusive = addDays(today, 1);
     const defaultStart = addDays(defaultEndExclusive, -DEFAULT_DAYS);
     const start =
-      input.startDate == null ? defaultStart : startOfUtcDay(parseDate(input.startDate));
+      input.startDate == null ? defaultStart : parseDate(input.startDate);
     const endExclusive =
       input.endDate == null
         ? defaultEndExclusive
-        : addDays(startOfUtcDay(parseDate(input.endDate)), 1);
+        : addDays(parseDate(input.endDate), 1);
 
     if (start >= endExclusive) {
       throw new AppError(
@@ -1090,11 +1090,11 @@ export class OwnerReportingService {
     }
 
     return {
-      start,
-      endExclusive,
+      start: businessDayBoundary(start),
+      endExclusive: businessDayBoundary(endExclusive),
       startDate: formatDateOnly(start),
       endDate: formatDateOnly(addDays(endExclusive, -1)),
-      timezone: OWNER_REPORT_TIMEZONE,
+      timezone: businessTimeZone,
     };
   }
 
@@ -2220,13 +2220,7 @@ function parseDate(value: string) {
   if (Number.isNaN(parsed.getTime())) {
     throw new AppError('Data invalida.', 422, 'OWNER_REPORT_DATE_INVALID');
   }
-  return parsed;
-}
-
-function startOfUtcDay(date: Date) {
-  return new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-  );
+  return /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? parsed : businessCalendarDay(parsed);
 }
 
 function startOfUtcMonth(date: Date) {
@@ -2242,9 +2236,9 @@ function formatDateOnly(date: Date) {
 }
 
 function groupDateKey(date: Date, groupBy: 'day' | 'week' | 'month') {
-  const day = startOfUtcDay(date);
+  const day = businessCalendarDay(date);
   if (groupBy === 'day') {
-    return formatDateOnly(day);
+    return businessDateKey(date);
   }
   if (groupBy === 'month') {
     return `${day.getUTCFullYear()}-${String(day.getUTCMonth() + 1).padStart(2, '0')}`;

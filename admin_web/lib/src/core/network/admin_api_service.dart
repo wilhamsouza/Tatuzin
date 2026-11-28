@@ -1810,7 +1810,13 @@ class AdminApiService {
         'companyId': key.companyId,
         'title': title.trim(),
         'description': description?.trim(),
-        'dueAt': dueAt?.toUtc().toIso8601String(),
+        'dueAt': dueAt == null
+            ? null
+            : DateTime.utc(
+                dueAt.year,
+                dueAt.month,
+                dueAt.day,
+              ).toIso8601String(),
         'assignedToUserId': assignedToUserId?.trim(),
       },
     );

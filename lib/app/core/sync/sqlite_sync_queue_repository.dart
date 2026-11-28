@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../database/app_database.dart';
@@ -74,12 +76,12 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': null,
         'last_error_type': null,
-        'created_at': now.toIso8601String(),
-        'updated_at': now.toIso8601String(),
+        'created_at': now.toUtc().toIso8601String(),
+        'updated_at': now.toUtc().toIso8601String(),
         'locked_at': null,
         'last_processed_at': null,
         'correlation_key': correlationKey,
-        'local_updated_at': localUpdatedAt.toIso8601String(),
+        'local_updated_at': localUpdatedAt.toUtc().toIso8601String(),
         'remote_updated_at': null,
         'conflict_reason': null,
       });
@@ -96,7 +98,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
           'queueId': queueId,
           'operation': operation.storageValue,
           'status': _statusForOperation(operation).storageValue,
-          'localUpdatedAt': localUpdatedAt.toIso8601String(),
+          'localUpdatedAt': localUpdatedAt.toUtc().toIso8601String(),
           'correlationKey': correlationKey,
         },
         createdAt: now,
@@ -156,10 +158,12 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': null,
         'last_error_type': null,
-        'updated_at': now.toIso8601String(),
+        'updated_at': now.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': existing.lastProcessedAt?.toIso8601String(),
-        'local_updated_at': localUpdatedAt.toIso8601String(),
+        'last_processed_at': existing.lastProcessedAt
+            ?.toUtc()
+            .toIso8601String(),
+        'local_updated_at': localUpdatedAt.toUtc().toIso8601String(),
         'remote_updated_at': null,
         'conflict_reason': null,
       },
@@ -179,7 +183,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'queueId': existing.id,
         'previousOperation': existing.operation.storageValue,
         'mergedOperation': mergedOperation.storageValue,
-        'localUpdatedAt': localUpdatedAt.toIso8601String(),
+        'localUpdatedAt': localUpdatedAt.toUtc().toIso8601String(),
         'correlationKey': correlationKey,
       },
       createdAt: now,
@@ -270,7 +274,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
           {
             'status': recoveredStatus.storageValue,
             'locked_at': null,
-            'updated_at': currentTime.toIso8601String(),
+            'updated_at': currentTime.toUtc().toIso8601String(),
           },
           where: 'id = ?',
           whereArgs: [item.id],
@@ -287,7 +291,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
               'Um lock stale foi recuperado e o item voltou para a fila reprocessavel.',
           details: <String, dynamic>{
             'queueId': item.id,
-            'previousLockedAt': item.lockedAt!.toIso8601String(),
+            'previousLockedAt': item.lockedAt!.toUtc().toIso8601String(),
             'staleThresholdMinutes': staleLockThreshold.inMinutes,
             'operation': item.operation.storageValue,
             'recoveredStatus': recoveredStatus.storageValue,
@@ -335,7 +339,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
             'Um lock de processamento expirado foi recuperado para nova tentativa automatica.',
         details: <String, dynamic>{
           'queueId': item.id,
-          'previousLockedAt': item.lockedAt!.toIso8601String(),
+          'previousLockedAt': item.lockedAt!.toUtc().toIso8601String(),
           'staleThresholdMinutes': staleLockThreshold.inMinutes,
           'operation': item.operation.storageValue,
         },
@@ -348,8 +352,8 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
       {
         'status': SyncQueueStatus.processing.storageValue,
         'attempt_count': item.attemptCount + 1,
-        'locked_at': currentTime.toIso8601String(),
-        'updated_at': currentTime.toIso8601String(),
+        'locked_at': currentTime.toUtc().toIso8601String(),
+        'updated_at': currentTime.toUtc().toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [queueId],
@@ -405,10 +409,10 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': null,
         'last_error_type': null,
-        'updated_at': processedAt.toIso8601String(),
+        'updated_at': processedAt.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': processedAt.toIso8601String(),
-        'remote_updated_at': processedAt.toIso8601String(),
+        'last_processed_at': processedAt.toUtc().toIso8601String(),
+        'remote_updated_at': processedAt.toUtc().toIso8601String(),
         'conflict_reason': null,
       },
       where: 'id = ?',
@@ -454,9 +458,9 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': reason,
         'last_error_type': SyncErrorType.dependency.storageValue,
-        'updated_at': blockedAt.toIso8601String(),
+        'updated_at': blockedAt.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': blockedAt.toIso8601String(),
+        'last_processed_at': blockedAt.toUtc().toIso8601String(),
         'conflict_reason': null,
       },
       where: 'id = ?',
@@ -502,11 +506,11 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': conflict.reason,
         'last_error_type': SyncErrorType.conflict.storageValue,
-        'updated_at': processedAt.toIso8601String(),
+        'updated_at': processedAt.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': processedAt.toIso8601String(),
-        'local_updated_at': conflict.localUpdatedAt.toIso8601String(),
-        'remote_updated_at': conflict.remoteUpdatedAt.toIso8601String(),
+        'last_processed_at': processedAt.toUtc().toIso8601String(),
+        'local_updated_at': conflict.localUpdatedAt.toUtc().toIso8601String(),
+        'remote_updated_at': conflict.remoteUpdatedAt.toUtc().toIso8601String(),
         'conflict_reason': conflict.reason,
       },
       where: 'id = ?',
@@ -524,8 +528,8 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         details: <String, dynamic>{
           'queueId': item.id,
           'operation': item.operation.storageValue,
-          'localUpdatedAt': conflict.localUpdatedAt.toIso8601String(),
-          'remoteUpdatedAt': conflict.remoteUpdatedAt.toIso8601String(),
+          'localUpdatedAt': conflict.localUpdatedAt.toUtc().toIso8601String(),
+          'remoteUpdatedAt': conflict.remoteUpdatedAt.toUtc().toIso8601String(),
         },
         createdAt: processedAt,
       );
@@ -552,12 +556,12 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
       TableNames.syncQueue,
       {
         'status': SyncQueueStatus.syncError.storageValue,
-        'next_retry_at': nextRetryAt?.toIso8601String(),
+        'next_retry_at': nextRetryAt?.toUtc().toIso8601String(),
         'last_error': message,
         'last_error_type': errorType.storageValue,
-        'updated_at': processedAt.toIso8601String(),
+        'updated_at': processedAt.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': processedAt.toIso8601String(),
+        'last_processed_at': processedAt.toUtc().toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [queueId],
@@ -575,7 +579,7 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
           'queueId': item.id,
           'operation': item.operation.storageValue,
           'errorType': errorType.storageValue,
-          'nextRetryAt': nextRetryAt?.toIso8601String(),
+          'nextRetryAt': nextRetryAt?.toUtc().toIso8601String(),
         },
         createdAt: processedAt,
       );
@@ -610,9 +614,9 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
         'next_retry_at': null,
         'last_error': null,
         'last_error_type': null,
-        'updated_at': requeuedAt.toIso8601String(),
+        'updated_at': requeuedAt.toUtc().toIso8601String(),
         'locked_at': null,
-        'last_processed_at': requeuedAt.toIso8601String(),
+        'last_processed_at': requeuedAt.toUtc().toIso8601String(),
         'remote_updated_at': null,
         'conflict_reason': null,
       },
@@ -863,26 +867,26 @@ class SqliteSyncQueueRepository implements SyncQueueRepository {
       attemptCount: row['attempt_count'] as int? ?? 0,
       nextRetryAt: row['next_retry_at'] == null
           ? null
-          : DateTime.parse(row['next_retry_at'] as String),
+          : BusinessTime.parseInstant(row['next_retry_at'] as String),
       lastError: row['last_error'] as String?,
       lastErrorType: row['last_error_type'] == null
           ? null
           : syncErrorTypeFromStorage(row['last_error_type'] as String),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
       lockedAt: row['locked_at'] == null
           ? null
-          : DateTime.parse(row['locked_at'] as String),
+          : BusinessTime.parseInstant(row['locked_at'] as String),
       lastProcessedAt: row['last_processed_at'] == null
           ? null
-          : DateTime.parse(row['last_processed_at'] as String),
+          : BusinessTime.parseInstant(row['last_processed_at'] as String),
       correlationKey: row['correlation_key'] as String,
       localUpdatedAt: row['local_updated_at'] == null
           ? null
-          : DateTime.parse(row['local_updated_at'] as String),
+          : BusinessTime.parseInstant(row['local_updated_at'] as String),
       remoteUpdatedAt: row['remote_updated_at'] == null
           ? null
-          : DateTime.parse(row['remote_updated_at'] as String),
+          : BusinessTime.parseInstant(row['remote_updated_at'] as String),
       conflictReason: row['conflict_reason'] as String?,
     );
   }

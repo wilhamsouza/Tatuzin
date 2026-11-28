@@ -100,7 +100,9 @@ abstract final class InventoryBalanceSupport {
     required String insufficientVariantStockMessage,
     DateTime? changedAt,
   }) async {
-    final changedAtIso = (changedAt ?? DateTime.now()).toIso8601String();
+    final changedAtIso = (changedAt ?? DateTime.now())
+        .toUtc()
+        .toIso8601String();
 
     final preview = await previewStockDelta(
       db,
@@ -157,7 +159,11 @@ abstract final class InventoryBalanceSupport {
       atualizado_em = ?
       WHERE id = ?
       ''',
-      [productId, (changedAt ?? DateTime.now()).toIso8601String(), productId],
+      [
+        productId,
+        (changedAt ?? DateTime.now()).toUtc().toIso8601String(),
+        productId,
+      ],
     );
   }
 }

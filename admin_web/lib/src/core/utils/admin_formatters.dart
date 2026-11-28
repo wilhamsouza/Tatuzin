@@ -27,12 +27,15 @@ abstract final class AdminFormatters {
     return _dateTimeFormatter.format(value.toLocal());
   }
 
+  static String formatCalendarDate(DateTime? value) =>
+      value == null ? 'Nao definido' : _dateFormatter.format(value);
+
   static String formatIsoDate(String value) {
-    final parsed = DateTime.tryParse('${value.trim()}T00:00:00');
+    final parsed = DateTime.tryParse('${value.trim()}T00:00:00Z');
     if (parsed == null) {
       return value;
     }
-    return _dateFormatter.format(parsed.toLocal());
+    return _dateFormatter.format(parsed);
   }
 
   static String formatCurrencyFromCents(int cents) {

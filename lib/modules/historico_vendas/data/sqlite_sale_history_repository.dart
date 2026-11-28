@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
 import '../../vendas/domain/entities/sale_detail.dart';
@@ -100,13 +102,24 @@ class SqliteSaleHistoryRepository implements SaleHistoryRepository {
     }
 
     if (from != null) {
-      buffer.write(' AND v.data_venda >= ?');
-      args.add(from.toIso8601String());
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('v.data_venda', '>=')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(BusinessTime.wallInstant(from)),
+      );
     }
 
     if (to != null) {
-      buffer.write(' AND v.data_venda <= ?');
-      args.add(to.toIso8601String());
+      final nextDay = DateTime(to.year, to.month, to.day + 1);
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('v.data_venda', '<')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(
+          BusinessTime.calendarBoundary(nextDay),
+        ),
+      );
     }
 
     final trimmedQuery = query.trim();
@@ -125,7 +138,9 @@ class SqliteSaleHistoryRepository implements SaleHistoryRepository {
       args.add('%$trimmedQuery%');
     }
 
-    buffer.write(' ORDER BY v.data_venda DESC, v.id DESC');
+    buffer.write(
+      ' ORDER BY ${BusinessTime.sqliteOrderTime('v.data_venda')} DESC, v.id DESC',
+    );
 
     final rows = await database.rawQuery(buffer.toString(), args);
     return rows.map(_mapSaleRecord).toList();
@@ -150,19 +165,19 @@ class SqliteSaleHistoryRepository implements SaleHistoryRepository {
           row['valor_recebido_imediato_centavos'] as int? ??
           row['valor_final_centavos'] as int? ??
           0,
-      soldAt: DateTime.parse(row['data_venda'] as String),
+      soldAt: BusinessTime.parseInstant(row['data_venda'] as String),
       clientId: row['cliente_id'] as int?,
       clientName: row['cliente_nome'] as String?,
       notes: row['observacao'] as String?,
       cancelledAt: row['cancelada_em'] == null
           ? null
-          : DateTime.parse(row['cancelada_em'] as String),
+          : BusinessTime.parseInstant(row['cancelada_em'] as String),
       fiadoId: row['fiado_id'] as int?,
       fiadoStatus: row['fiado_status'] as String?,
       fiadoOpenCents: row['fiado_valor_aberto_centavos'] as int?,
       fiadoDueDate: row['fiado_vencimento'] == null
           ? null
-          : DateTime.parse(row['fiado_vencimento'] as String),
+          : BusinessTime.parseDateOnly(row['fiado_vencimento'] as String),
     );
   }
 

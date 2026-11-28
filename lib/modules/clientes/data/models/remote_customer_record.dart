@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../domain/entities/client.dart';
 
 class RemoteCustomerRecord {
@@ -36,11 +38,11 @@ class RemoteCustomerRecord {
       address: json['address'] as String?,
       notes: json['notes'] as String?,
       isActive: (json['isActive'] as bool?) ?? true,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
       deletedAt: json['deletedAt'] == null
           ? null
-          : DateTime.parse(json['deletedAt'] as String),
+          : BusinessTime.parseInstant(json['deletedAt'] as String),
     );
   }
 
@@ -97,7 +99,7 @@ class RemoteCustomerRecord {
       'address': address,
       'notes': notes,
       'isActive': isActive,
-      'deletedAt': deletedAt?.toIso8601String(),
+      'deletedAt': deletedAt?.toUtc().toIso8601String(),
     };
   }
 }

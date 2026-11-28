@@ -262,7 +262,7 @@ class OwnerDashboardPage extends ConsumerWidget {
                                   OwnerInfoRow(
                                     title: item.customerName,
                                     subtitle:
-                                        '${item.dueDate == null ? 'Sem vencimento informado' : 'Vencimento: ${item.dueDate}'} • ${item.overdueAmountCents > 0 ? 'Em atraso' : 'Em aberto'}',
+                                        '${item.dueDate == null ? 'Sem vencimento informado' : 'Vencimento: ${OwnerFormatters.calendarDate(item.dueDate)}'} • ${item.overdueAmountCents > 0 ? 'Em atraso' : 'Em aberto'}',
                                     trailing: Text(
                                       OwnerFormatters.moneyFromCents(
                                         item.openAmountCents,

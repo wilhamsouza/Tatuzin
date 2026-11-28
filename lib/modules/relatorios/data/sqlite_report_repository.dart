@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
 import '../../../app/core/utils/payment_method_note_codec.dart';
+import '../../../app/core/utils/business_time.dart';
 import '../../clientes/domain/entities/customer_credit_transaction.dart';
 import '../../estoque/domain/entities/inventory_item.dart';
 import '../../estoque/domain/entities/inventory_movement.dart';
@@ -190,6 +191,7 @@ class SqliteReportRepository implements ReportRepository {
     final grouping = ReportGroupingSupport.normalizeTimeSeries(filter.grouping);
     final groupingSql = ReportGroupingSupport.timeBucketSql(
       grouping,
+      filter: filter,
       column: 'v.data_venda',
     );
     final arguments = <Object?>[];
@@ -1543,6 +1545,7 @@ class SqliteReportRepository implements ReportRepository {
     final grouping = ReportGroupingSupport.normalizeTimeSeries(filter.grouping);
     final groupingSql = ReportGroupingSupport.timeBucketSql(
       grouping,
+      filter: filter,
       column: 'mov.criado_em',
     );
     final arguments = <Object?>[];
@@ -1637,7 +1640,9 @@ class SqliteReportRepository implements ReportRepository {
         continue;
       }
       final amount = _toInt(row['valor_centavos']);
-      final createdAt = DateTime.parse(row['criado_em'] as String);
+      final createdAt = BusinessTime.inZone(
+        BusinessTime.parseInstant(row['criado_em'] as String),
+      );
       final bucketStart = _resolveBucketStart(grouping, createdAt);
       final bucketKey = bucketStart.toIso8601String();
       final timelineAccumulator = timelineMap.putIfAbsent(
@@ -2432,7 +2437,7 @@ class SqliteReportRepository implements ReportRepository {
       costCents: _toInt(row['cost_cents']),
       salePriceCents: _toInt(row['sale_price_cents']),
       isActive: _toInt(row['is_active']) == 1,
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -2456,8 +2461,8 @@ class SqliteReportRepository implements ReportRepository {
       referenceId: row['reference_id'] as int?,
       reason: _cleanNullable(row['reason'] as String?),
       notes: _cleanNullable(row['notes'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -2568,7 +2573,7 @@ class SqliteReportRepository implements ReportRepository {
     if (raw == null || raw.trim().isEmpty) {
       return null;
     }
-    return DateTime.parse(raw);
+    return BusinessTime.parseInstant(raw);
   }
 
   String _joinNonEmpty(Iterable<String?> parts, {required String separator}) {

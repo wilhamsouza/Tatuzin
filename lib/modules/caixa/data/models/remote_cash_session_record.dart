@@ -1,3 +1,5 @@
+import 'package:tatuzin/app/core/utils/business_time.dart';
+
 class RemoteCashSessionRecord {
   const RemoteCashSessionRecord({
     this.openingDetails,
@@ -34,17 +36,17 @@ class RemoteCashSessionRecord {
       operatorName: _cleanNullable(json['operatorName'] as String?),
       status: (json['status'] as String?) ?? 'open',
       openedAt: json['openedAt'] == null
-          ? DateTime.parse(json['createdAt'] as String)
-          : DateTime.parse(json['openedAt'] as String),
+          ? BusinessTime.parseInstant(json['createdAt'] as String)
+          : BusinessTime.parseInstant(json['openedAt'] as String),
       closedAt: json['closedAt'] == null
           ? null
-          : DateTime.parse(json['closedAt'] as String),
+          : BusinessTime.parseInstant(json['closedAt'] as String),
       initialFloatCents: json['openingBalanceCents'] as int? ?? 0,
       expectedBalanceCents: json['expectedBalanceCents'] as int?,
       countedBalanceCents: json['closingBalanceCents'] as int?,
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
     );
   }
 

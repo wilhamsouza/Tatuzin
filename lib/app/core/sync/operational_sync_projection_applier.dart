@@ -1,3 +1,4 @@
+import '../utils/business_time.dart';
 import '../../../modules/caixa/data/cash_workspace_store.dart';
 import '../../../modules/caixa/data/cash_database_support.dart';
 import 'dart:convert';
@@ -507,7 +508,7 @@ class SqliteOperationalSyncProjectionApplier
       );
     }
     final remaining = open - amount;
-    final appliedAt = DateTime.now().toIso8601String();
+    final appliedAt = DateTime.now().toUtc().toIso8601String();
     await db.insert(TableNames.fiadoLancamentos, {
       'uuid': paymentUuid,
       'confirmed_by_pull': 1,
@@ -607,7 +608,7 @@ class SqliteOperationalSyncProjectionApplier
     final updatedAt =
         _iso(projection['updatedAt']) ??
         _iso(projection['materializedAt']) ??
-        change.materializedAt?.toIso8601String() ??
+        change.materializedAt?.toUtc().toIso8601String() ??
         openedAt;
     final totals = _map(projection['totals']);
     final status = _cashSessionStatus(_string(projection['status']));
@@ -756,7 +757,7 @@ class SqliteOperationalSyncProjectionApplier
     final updatedAt =
         _iso(timestamps['updatedAt']) ??
         _iso(projection['updatedAt']) ??
-        change.materializedAt?.toIso8601String() ??
+        change.materializedAt?.toUtc().toIso8601String() ??
         createdAt;
     final status = _orderStatus(_string(projection['status']));
     final localId = await _upsertByRemoteOrUuid(
@@ -821,7 +822,8 @@ class SqliteOperationalSyncProjectionApplier
     final productVariantId = await _resolveVariantLocalId(db, projection);
     final localUuid = _localUuid(change, projection, 'order-item:$remoteId');
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     final totals = _map(projection['totals']);
     final localId = await _upsertByRemoteOrUuid(
       db,
@@ -1012,7 +1014,7 @@ class SqliteOperationalSyncProjectionApplier
             _saleStatus(_string(projection['status'])) == 'cancelada'
             ? (_iso(cancellation['occurredAt']) ??
                   _iso(projection['canceledAt']) ??
-                  change.materializedAt?.toIso8601String() ??
+                  change.materializedAt?.toUtc().toIso8601String() ??
                   createdAt)
             : null,
         'venda_origem_id': null,
@@ -1163,8 +1165,12 @@ class SqliteOperationalSyncProjectionApplier
 
     final uuid = field('localUuid');
     final opening = field('openingUuid');
-    final due = field('dueAt');
-    final opened = field('openedAt');
+    final due = BusinessTime.dateOnly(
+      BusinessTime.parseDateOnly(field('dueAt')),
+    );
+    final opened = BusinessTime.parseInstant(
+      field('openedAt'),
+    ).toIso8601String();
     final original = note['originalCents'] as int;
     final customer = await db.query(
       TableNames.clientes,
@@ -1192,8 +1198,14 @@ class SqliteOperationalSyncProjectionApplier
           row['venda_id'] != saleId ||
           row['cliente_id'] != customerId ||
           row['valor_original_centavos'] != original ||
-          row['vencimento'] != due ||
-          row['criado_em'] != opened ||
+          BusinessTime.dateOnly(
+                BusinessTime.parseDateOnly(row['vencimento'] as String),
+              ) !=
+              due ||
+          BusinessTime.parseInstant(
+                row['criado_em'] as String,
+              ).toIso8601String() !=
+              opened ||
           entries.length != 1 ||
           entries.single['uuid'] != opening ||
           entries.single['valor_centavos'] != original ||
@@ -1301,7 +1313,8 @@ class SqliteOperationalSyncProjectionApplier
     final localUuid = _localUuid(change, projection, 'sale-item:$remoteId');
     final totals = _map(projection['totals']);
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     final totalPriceCents =
         _int(totals['totalPriceCents']) ?? _int(totals['totalCents']) ?? 0;
     final localId = await _upsertByRemoteOrUuid(
@@ -1475,7 +1488,8 @@ class SqliteOperationalSyncProjectionApplier
           'status': _stockReservationStatus(_string(projection['status'])),
           'quantidade_mil': _int(projection['quantityMil']) ?? 0,
           'atualizado_em':
-              change.materializedAt?.toIso8601String() ?? change.occurredAtIso,
+              change.materializedAt?.toUtc().toIso8601String() ??
+              change.occurredAtIso,
         },
         where: 'id = ?',
         whereArgs: [existingLocalId],
@@ -1495,7 +1509,8 @@ class SqliteOperationalSyncProjectionApplier
       remoteId: remoteId,
       createdAtIso: change.occurredAtIso,
       updatedAtIso:
-          change.materializedAt?.toIso8601String() ?? change.occurredAtIso,
+          change.materializedAt?.toUtc().toIso8601String() ??
+          change.occurredAtIso,
     );
   }
 
@@ -1533,7 +1548,8 @@ class SqliteOperationalSyncProjectionApplier
 
     final localUuid = _localUuid(change, projection, 'deduction:$remoteId');
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     await _insertInventoryMovementIfAvailable(
       db,
       uuid: localUuid,
@@ -1627,7 +1643,7 @@ class SqliteOperationalSyncProjectionApplier
     required String createdAtIso,
     required String updatedAtIso,
   }) async {
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final existing = await _syncMetadataRepository.findByRemoteId(
       db,
       featureKey: featureKey,
@@ -1774,7 +1790,7 @@ class SqliteOperationalSyncProjectionApplier
         TableNames.produtos,
         {
           'estoque_mil': stockMil,
-          'atualizado_em': DateTime.now().toIso8601String(),
+          'atualizado_em': DateTime.now().toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [productId],
@@ -1784,7 +1800,7 @@ class SqliteOperationalSyncProjectionApplier
       TableNames.produtoVariantes,
       {
         'estoque_mil': stockMil,
-        'atualizado_em': DateTime.now().toIso8601String(),
+        'atualizado_em': DateTime.now().toUtc().toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [productVariantId],
@@ -2043,7 +2059,7 @@ class SqliteOperationalSyncProjectionApplier
     if (raw == null) {
       return null;
     }
-    return DateTime.tryParse(raw)?.toIso8601String() ?? raw;
+    return BusinessTime.tryParseInstant(raw)?.toIso8601String() ?? raw;
   }
 
   static String? _clean(String? value) {
@@ -2053,5 +2069,5 @@ class SqliteOperationalSyncProjectionApplier
 }
 
 extension on OperationalSyncPulledEvent {
-  String get occurredAtIso => occurredAt.toIso8601String();
+  String get occurredAtIso => occurredAt.toUtc().toIso8601String();
 }

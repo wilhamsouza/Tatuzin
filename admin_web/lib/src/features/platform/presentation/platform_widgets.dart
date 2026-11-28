@@ -17,6 +17,9 @@ void platformNavigate(BuildContext context, String location) =>
 String platformDate(Object? value) => value is String
     ? AdminFormatters.formatDateTime(DateTime.tryParse(value))
     : 'Sem informação recente';
+String platformCalendarDate(Object? value) => value is String
+    ? AdminFormatters.formatIsoDate(value)
+    : 'Sem informação recente';
 String platformMoney(Object? value) =>
     AdminFormatters.formatCurrencyFromCents(platformInt(value));
 String platformCurrency(Object? value, Object? currency) =>

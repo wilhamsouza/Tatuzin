@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../../app/core/database/table_names.dart';
@@ -123,8 +125,10 @@ class SaleSyncPayloadLoader {
       status: SaleStatusX.fromDb(saleRow['status'] as String),
       totalAmountCents: saleRow['valor_final_centavos'] as int,
       totalCostCents: totalCostCents,
-      soldAt: DateTime.parse(saleRow['data_venda'] as String),
-      updatedAt: DateTime.parse(saleRow['venda_atualizada_em'] as String),
+      soldAt: BusinessTime.parseInstant(saleRow['data_venda'] as String),
+      updatedAt: BusinessTime.parseInstant(
+        saleRow['venda_atualizada_em'] as String,
+      ),
       clientLocalId: saleRow['cliente_id'] as int?,
       clientRemoteId: saleRow['cliente_remote_id'] as String?,
       notes: saleRow['observacao'] as String?,
@@ -132,7 +136,7 @@ class SaleSyncPayloadLoader {
       syncStatus: syncStatusFromStorage(saleRow['sync_status'] as String?),
       lastSyncedAt: saleRow['sync_last_synced_at'] == null
           ? null
-          : DateTime.parse(saleRow['sync_last_synced_at'] as String),
+          : BusinessTime.parseInstant(saleRow['sync_last_synced_at'] as String),
       items: items,
     );
   }
@@ -186,13 +190,13 @@ class SaleSyncPayloadLoader {
       remoteId: row['cancel_remote_id'] as String?,
       amountCents: row['valor_final_centavos'] as int? ?? 0,
       paymentType: row['tipo_venda'] as String? ?? 'vista',
-      canceledAt: DateTime.parse(canceledAtIso),
-      updatedAt: DateTime.parse(canceledAtIso),
+      canceledAt: BusinessTime.parseInstant(canceledAtIso),
+      updatedAt: BusinessTime.parseInstant(canceledAtIso),
       notes: row['observacao'] as String?,
       syncStatus: syncStatusFromStorage(row['cancel_sync_status'] as String?),
       lastSyncedAt: row['cancel_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['cancel_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['cancel_last_synced_at'] as String),
     );
   }
 }

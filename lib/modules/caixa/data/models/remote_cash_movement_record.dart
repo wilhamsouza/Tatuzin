@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 
 class RemoteCashMovementRecord {
@@ -29,8 +31,8 @@ class RemoteCashMovementRecord {
       referenceType: json['referenceType'] as String?,
       referenceId: _stringFromDynamic(json['referenceId']),
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
     );
   }
 

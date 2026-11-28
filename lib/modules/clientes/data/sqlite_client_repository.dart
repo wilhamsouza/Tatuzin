@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:convert';
 
 import 'central_checkout_credit.dart';
@@ -48,8 +50,8 @@ class SqliteClientRepository implements ClientRepository {
         'saldo_devedor_centavos': 0,
         'credit_balance': 0,
         'ativo': input.isActive ? 1 : 0,
-        'criado_em': now.toIso8601String(),
-        'atualizado_em': now.toIso8601String(),
+        'criado_em': now.toUtc().toIso8601String(),
+        'atualizado_em': now.toUtc().toIso8601String(),
         'deletado_em': null,
       });
 
@@ -91,8 +93,8 @@ class SqliteClientRepository implements ClientRepository {
         TableNames.clientes,
         {
           'ativo': 0,
-          'deletado_em': now.toIso8601String(),
-          'atualizado_em': now.toIso8601String(),
+          'deletado_em': now.toUtc().toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [id],
@@ -126,7 +128,7 @@ class SqliteClientRepository implements ClientRepository {
         localId: id,
         localUuid: existing['uuid'] as String,
         remoteId: remoteId,
-        createdAt: DateTime.parse(existing['criado_em'] as String),
+        createdAt: BusinessTime.parseInstant(existing['criado_em'] as String),
         updatedAt: now,
       );
       await _syncQueueRepository.enqueueMutation(
@@ -180,7 +182,7 @@ class SqliteClientRepository implements ClientRepository {
           'endereco': _cleanNullable(input.address),
           'observacao': _cleanNullable(input.notes),
           'ativo': input.isActive ? 1 : 0,
-          'atualizado_em': now.toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [id],
@@ -198,7 +200,7 @@ class SqliteClientRepository implements ClientRepository {
         localId: id,
         localUuid: existing['uuid'] as String,
         remoteId: metadata?.identity.remoteId,
-        createdAt: DateTime.parse(existing['criado_em'] as String),
+        createdAt: BusinessTime.parseInstant(existing['criado_em'] as String),
         updatedAt: now,
       );
       await _syncQueueRepository.enqueueMutation(
@@ -315,7 +317,7 @@ class SqliteClientRepository implements ClientRepository {
             whereArgs: [existing['id']],
           );
         }
-        final localUpdatedAt = DateTime.parse(
+        final localUpdatedAt = BusinessTime.parseInstant(
           existing['atualizado_em'] as String,
         );
         if (preserveLocalPendingChanges &&
@@ -326,7 +328,9 @@ class SqliteClientRepository implements ClientRepository {
             localId: existing['id'] as int,
             localUuid: existing['uuid'] as String,
             remoteId: remote.remoteId,
-            createdAt: DateTime.parse(existing['criado_em'] as String),
+            createdAt: BusinessTime.parseInstant(
+              existing['criado_em'] as String,
+            ),
             updatedAt: localUpdatedAt,
           );
           await _syncQueueRepository.enqueueMutation(
@@ -343,7 +347,7 @@ class SqliteClientRepository implements ClientRepository {
         }
 
         localUuid = existing['uuid'] as String;
-        createdAt = DateTime.parse(existing['criado_em'] as String);
+        createdAt = BusinessTime.parseInstant(existing['criado_em'] as String);
         localId = existing['id'] as int;
 
         await txn.update(
@@ -355,8 +359,8 @@ class SqliteClientRepository implements ClientRepository {
             'observacao': remote.notes,
             'credit_balance': existing['credit_balance'] as int? ?? 0,
             'ativo': remote.isActive ? 1 : 0,
-            'atualizado_em': remote.updatedAt.toIso8601String(),
-            'deletado_em': remote.deletedAt?.toIso8601String(),
+            'atualizado_em': remote.updatedAt.toUtc().toIso8601String(),
+            'deletado_em': remote.deletedAt?.toUtc().toIso8601String(),
           },
           where: 'id = ?',
           whereArgs: [localId],
@@ -374,9 +378,9 @@ class SqliteClientRepository implements ClientRepository {
           'saldo_devedor_centavos': 0,
           'credit_balance': 0,
           'ativo': remote.isActive ? 1 : 0,
-          'criado_em': remote.createdAt.toIso8601String(),
-          'atualizado_em': remote.updatedAt.toIso8601String(),
-          'deletado_em': remote.deletedAt?.toIso8601String(),
+          'criado_em': remote.createdAt.toUtc().toIso8601String(),
+          'atualizado_em': remote.updatedAt.toUtc().toIso8601String(),
+          'deletado_em': remote.deletedAt?.toUtc().toIso8601String(),
         });
       }
 
@@ -421,8 +425,8 @@ class SqliteClientRepository implements ClientRepository {
           'endereco': remote.address,
           'observacao': remote.notes,
           'ativo': remote.isActive ? 1 : 0,
-          'atualizado_em': remote.updatedAt.toIso8601String(),
-          'deletado_em': remote.deletedAt?.toIso8601String(),
+          'atualizado_em': remote.updatedAt.toUtc().toIso8601String(),
+          'deletado_em': remote.deletedAt?.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [client.id],
@@ -573,16 +577,16 @@ class SqliteClientRepository implements ClientRepository {
       creditBalanceCents: row['credit_balance'] as int? ?? 0,
       centralCheckoutCreditCents: row['available_central_credit'] as int?,
       isActive: (row['ativo'] as int? ?? 1) == 1,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       deletedAt: row['deletado_em'] == null
           ? null
-          : DateTime.parse(row['deletado_em'] as String),
+          : BusinessTime.parseInstant(row['deletado_em'] as String),
       remoteId: row['sync_remote_id'] as String?,
       syncStatus: syncStatusFromStorage(row['sync_status'] as String?),
       lastSyncedAt: row['sync_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['sync_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['sync_last_synced_at'] as String),
     );
   }
 

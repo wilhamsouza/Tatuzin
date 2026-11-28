@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../../app/core/database/table_names.dart';
@@ -75,10 +77,10 @@ class PurchaseSyncPayloadLoader {
       supplierRemoteId: row['supplier_remote_id'] as String?,
       documentNumber: row['numero_documento'] as String?,
       notes: row['observacao'] as String?,
-      purchasedAt: DateTime.parse(row['data_compra'] as String),
+      purchasedAt: BusinessTime.parseDateOnly(row['data_compra'] as String),
       dueDate: row['data_vencimento'] == null
           ? null
-          : DateTime.parse(row['data_vencimento'] as String),
+          : BusinessTime.parseDateOnly(row['data_vencimento'] as String),
       paymentMethod: row['forma_pagamento'] == null
           ? null
           : PaymentMethodX.fromDb(row['forma_pagamento'] as String),
@@ -92,13 +94,13 @@ class PurchaseSyncPayloadLoader {
       pendingAmountCents: row['valor_pendente_centavos'] as int? ?? 0,
       cancelledAt: row['cancelada_em'] == null
           ? null
-          : DateTime.parse(row['cancelada_em'] as String),
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+          : BusinessTime.parseInstant(row['cancelada_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       syncStatus: syncStatusFromStorage(row['sync_status'] as String?),
       lastSyncedAt: row['sync_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['sync_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['sync_last_synced_at'] as String),
       items: itemsRows
           .map(
             (item) => PurchaseSyncItemPayload(
@@ -139,7 +141,7 @@ class PurchaseSyncPayloadLoader {
               paymentMethod: PaymentMethodX.fromDb(
                 payment['forma_pagamento'] as String? ?? 'dinheiro',
               ),
-              paidAt: DateTime.parse(payment['data_hora'] as String),
+              paidAt: BusinessTime.parseInstant(payment['data_hora'] as String),
               notes: payment['observacao'] as String?,
             ),
           )

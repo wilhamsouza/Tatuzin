@@ -1,3 +1,7 @@
+import '../../relatorios/data/support/report_sql_filters_support.dart';
+import '../../relatorios/domain/entities/report_filter.dart';
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:async';
 
 import 'package:sqflite/sqflite.dart';
@@ -61,10 +65,15 @@ class SqliteCostRepository implements CostRepository {
     AppLogger.info(
       '[CustosSQLite] fetchOverview database finished | duration_ms=${stopwatch.elapsedMilliseconds}',
     );
-    final now = DateTime.now();
-    final today = _normalizeDay(now).toIso8601String();
-    final monthStart = DateTime(now.year, now.month).toIso8601String();
-    final nextMonth = DateTime(now.year, now.month + 1).toIso8601String();
+    final now = BusinessTime.calendarDay(DateTime.now());
+    final today = BusinessTime.dateOnly(now);
+    final paidThisMonth = ReportSqlFiltersSupport.dateRangeClause(
+      column: 'pago_em',
+      filter: ReportFilter(
+        start: DateTime(now.year, now.month),
+        endExclusive: DateTime(now.year, now.month + 1),
+      ),
+    );
 
     AppLogger.info('[CustosSQLite] fetchOverview sql_started');
     final List<Map<String, Object?>> rows;
@@ -75,15 +84,20 @@ class SqliteCostRepository implements CostRepository {
       SELECT
         COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'pending' THEN valor_centavos ELSE 0 END), 0) AS pendente_fixo,
         COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'pending' THEN valor_centavos ELSE 0 END), 0) AS pendente_variavel,
-        COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'pending' AND data_referencia < ? THEN valor_centavos ELSE 0 END), 0) AS vencido_fixo,
-        COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'pending' AND data_referencia < ? THEN valor_centavos ELSE 0 END), 0) AS vencido_variavel,
-        COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'paid' AND pago_em >= ? AND pago_em < ? THEN valor_centavos ELSE 0 END), 0) AS pago_fixo_mes,
-        COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'paid' AND pago_em >= ? AND pago_em < ? THEN valor_centavos ELSE 0 END), 0) AS pago_variavel_mes,
+        COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'pending' AND substr(data_referencia, 1, 10) < ? THEN valor_centavos ELSE 0 END), 0) AS vencido_fixo,
+        COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'pending' AND substr(data_referencia, 1, 10) < ? THEN valor_centavos ELSE 0 END), 0) AS vencido_variavel,
+        COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'paid' AND 1=1 ${paidThisMonth.sql} THEN valor_centavos ELSE 0 END), 0) AS pago_fixo_mes,
+        COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'paid' AND 1=1 ${paidThisMonth.sql} THEN valor_centavos ELSE 0 END), 0) AS pago_variavel_mes,
         COALESCE(SUM(CASE WHEN tipo_custo = 'fixed' AND status = 'pending' THEN 1 ELSE 0 END), 0) AS quantidade_fixo,
         COALESCE(SUM(CASE WHEN tipo_custo = 'variable' AND status = 'pending' THEN 1 ELSE 0 END), 0) AS quantidade_variavel
       FROM ${TableNames.custos}
     ''',
-            [today, today, monthStart, nextMonth, monthStart, nextMonth],
+            [
+              today,
+              today,
+              ...paidThisMonth.arguments,
+              ...paidThisMonth.arguments,
+            ],
           )
           .timeout(
             _localQueryTimeout,
@@ -147,18 +161,22 @@ class SqliteCostRepository implements CostRepository {
     }
 
     if (from != null) {
-      buffer.write(' AND data_referencia >= ?');
-      args.add(_normalizeDay(from).toIso8601String());
+      buffer.write(' AND substr(data_referencia, 1, 10) >= ?');
+      args.add(BusinessTime.dateOnly(from));
     }
 
     if (to != null) {
-      buffer.write(' AND data_referencia <= ?');
-      args.add(_normalizeDay(to).toIso8601String());
+      buffer.write(' AND substr(data_referencia, 1, 10) <= ?');
+      args.add(BusinessTime.dateOnly(to));
     }
 
-    final today = _normalizeDay(DateTime.now()).toIso8601String();
+    final today = BusinessTime.dateOnly(
+      BusinessTime.calendarDay(DateTime.now()),
+    );
     if (overdueOnly) {
-      buffer.write(" AND status = 'pending' AND data_referencia < ?");
+      buffer.write(
+        " AND status = 'pending' AND substr(data_referencia, 1, 10) < ?",
+      );
       args.add(today);
     }
 
@@ -179,7 +197,7 @@ class SqliteCostRepository implements CostRepository {
     buffer.write('''
       ORDER BY
         CASE
-          WHEN status = 'pending' AND data_referencia < ? THEN 0
+          WHEN status = 'pending' AND substr(data_referencia, 1, 10) < ? THEN 0
           WHEN status = 'pending' THEN 1
           WHEN status = 'paid' THEN 2
           ELSE 3
@@ -256,15 +274,15 @@ class SqliteCostRepository implements CostRepository {
         'tipo_custo': input.type.dbValue,
         'categoria': _cleanNullable(input.category),
         'valor_centavos': input.amountCents,
-        'data_referencia': _normalizeDay(input.referenceDate).toIso8601String(),
+        'data_referencia': BusinessTime.dateOnly(input.referenceDate),
         'pago_em': null,
         'forma_pagamento': null,
         'observacao': _cleanNullable(input.notes),
         'recorrente': input.isRecurring ? 1 : 0,
         'status': CostStatus.pending.dbValue,
         'caixa_movimento_id': null,
-        'criado_em': now.toIso8601String(),
-        'atualizado_em': now.toIso8601String(),
+        'criado_em': now.toUtc().toIso8601String(),
+        'atualizado_em': now.toUtc().toIso8601String(),
         'cancelado_em': null,
       });
     });
@@ -292,21 +310,19 @@ class SqliteCostRepository implements CostRepository {
         'tipo_custo': remote.type.dbValue,
         'categoria': _cleanNullable(remote.category),
         'valor_centavos': remote.amountCents,
-        'data_referencia': _normalizeDay(
-          remote.referenceDate,
-        ).toIso8601String(),
-        'pago_em': remote.paidAt?.toIso8601String(),
+        'data_referencia': BusinessTime.dateOnly(remote.referenceDate),
+        'pago_em': remote.paidAt?.toUtc().toIso8601String(),
         'forma_pagamento': remote.paymentMethod?.dbValue,
         'observacao': _cleanNullable(remote.notes),
         'recorrente': remote.isRecurring ? 1 : 0,
         'status': remote.status.dbValue,
-        'atualizado_em': remote.updatedAt.toIso8601String(),
-        'cancelado_em': remote.canceledAt?.toIso8601String(),
+        'atualizado_em': remote.updatedAt.toUtc().toIso8601String(),
+        'cancelado_em': remote.canceledAt?.toUtc().toIso8601String(),
       };
 
       if (existingRows.isEmpty) {
         values['caixa_movimento_id'] = null;
-        values['criado_em'] = remote.createdAt.toIso8601String();
+        values['criado_em'] = remote.createdAt.toUtc().toIso8601String();
         localId = await txn.insert(TableNames.custos, values);
         return;
       }
@@ -365,12 +381,10 @@ class SqliteCostRepository implements CostRepository {
           'tipo_custo': input.type.dbValue,
           'categoria': _cleanNullable(input.category),
           'valor_centavos': input.amountCents,
-          'data_referencia': _normalizeDay(
-            input.referenceDate,
-          ).toIso8601String(),
+          'data_referencia': BusinessTime.dateOnly(input.referenceDate),
           'observacao': _cleanNullable(input.notes),
           'recorrente': input.isRecurring ? 1 : 0,
-          'atualizado_em': DateTime.now().toIso8601String(),
+          'atualizado_em': DateTime.now().toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [costId],
@@ -407,16 +421,18 @@ class SqliteCostRepository implements CostRepository {
         );
       }
 
-      final now = DateTime.now();
-      final paidAt = DateTime(
-        input.paidAt.year,
-        input.paidAt.month,
-        input.paidAt.day,
-        now.hour,
-        now.minute,
-        now.second,
-        now.millisecond,
-        now.microsecond,
+      final now = BusinessTime.inZone(DateTime.now());
+      final paidAt = BusinessTime.wallInstant(
+        DateTime(
+          input.paidAt.year,
+          input.paidAt.month,
+          input.paidAt.day,
+          now.hour,
+          now.minute,
+          now.second,
+          now.millisecond,
+          now.microsecond,
+        ),
       );
       final amountCents = existing['valor_centavos'] as int? ?? 0;
       int? cashMovementId;
@@ -463,14 +479,14 @@ class SqliteCostRepository implements CostRepository {
         TableNames.custos,
         {
           'status': CostStatus.paid.dbValue,
-          'pago_em': paidAt.toIso8601String(),
+          'pago_em': paidAt.toUtc().toIso8601String(),
           'forma_pagamento': input.paymentMethod.dbValue,
           'observacao': _mergeNotes(
             existing['observacao'] as String?,
             input.notes,
           ),
           'caixa_movimento_id': cashMovementId,
-          'atualizado_em': now.toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [input.costId],
@@ -506,8 +522,8 @@ class SqliteCostRepository implements CostRepository {
         {
           'status': CostStatus.canceled.dbValue,
           'observacao': _mergeNotes(existing['observacao'] as String?, notes),
-          'cancelado_em': now.toIso8601String(),
-          'atualizado_em': now.toIso8601String(),
+          'cancelado_em': now.toUtc().toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [costId],
@@ -598,20 +614,22 @@ class SqliteCostRepository implements CostRepository {
       type: CostTypeX.fromDb(row['tipo_custo'] as String? ?? 'variable'),
       category: row['categoria'] as String?,
       amountCents: row['valor_centavos'] as int? ?? 0,
-      referenceDate: DateTime.parse(row['data_referencia'] as String),
+      referenceDate: BusinessTime.parseDateOnly(
+        row['data_referencia'] as String,
+      ),
       paidAt: row['pago_em'] == null
           ? null
-          : DateTime.parse(row['pago_em'] as String),
+          : BusinessTime.parseInstant(row['pago_em'] as String),
       paymentMethod: _parsePaymentMethod(row['forma_pagamento'] as String?),
       notes: row['observacao'] as String?,
       isRecurring: (row['recorrente'] as int? ?? 0) == 1,
       status: CostStatusX.fromDb(row['status'] as String? ?? 'pending'),
       cashMovementId: row['caixa_movimento_id'] as int?,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       canceledAt: row['cancelado_em'] == null
           ? null
-          : DateTime.parse(row['cancelado_em'] as String),
+          : BusinessTime.parseInstant(row['cancelado_em'] as String),
     );
   }
 
@@ -630,10 +648,6 @@ class SqliteCostRepository implements CostRepository {
       return value.toInt();
     }
     return 0;
-  }
-
-  DateTime _normalizeDay(DateTime value) {
-    return DateTime(value.year, value.month, value.day);
   }
 
   String? _cleanNullable(String? value) {

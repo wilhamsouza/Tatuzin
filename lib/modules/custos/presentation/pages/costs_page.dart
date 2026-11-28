@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -1125,7 +1127,8 @@ class _CostFormSheetState extends ConsumerState<_CostFormSheet> {
     );
     _notesController = TextEditingController(text: initial?.notes ?? '');
     _selectedType = initial?.type ?? widget.defaultType;
-    _referenceDate = initial?.referenceDate ?? DateTime.now();
+    _referenceDate =
+        initial?.referenceDate ?? BusinessTime.calendarDay(DateTime.now());
     _isRecurring = initial?.isRecurring ?? false;
   }
 

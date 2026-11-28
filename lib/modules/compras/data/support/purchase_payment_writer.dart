@@ -69,7 +69,7 @@ class PurchasePaymentWriter {
       'compra_id': purchaseId,
       'valor_centavos': amountCents,
       'forma_pagamento': paymentMethod.dbValue,
-      'data_hora': registeredAt.toIso8601String(),
+      'data_hora': registeredAt.toUtc().toIso8601String(),
       'observacao': _cleanNullable(notes),
       'caixa_movimento_id': movement.id,
     });

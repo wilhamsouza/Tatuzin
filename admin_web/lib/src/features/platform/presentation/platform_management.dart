@@ -225,7 +225,7 @@ class PlatformCommercialPage extends ConsumerWidget {
                             platformMap(item['company'])['name'],
                       ),
                       subtitle: invoice
-                          ? '${platformText(item['status'])} · ${platformCurrency(item['amountCents'], item['currency'])}\nVencimento ${platformDate(item['dueAt'])} · Pagamento ${platformDate(item['paidAt'])}'
+                          ? '${platformText(item['status'])} · ${platformCurrency(item['amountCents'], item['currency'])}\nVencimento ${platformCalendarDate(item['dueAt'])} · Pagamento ${platformDate(item['paidAt'])}'
                           : '${platformText(item['plan'] ?? platformMap(item['license'])['plan'], 'Sem plano')} · ${platformText(item['status'] ?? platformMap(item['license'])['status'])}',
                       trailing: OutlinedButton(
                         onPressed: () => platformNavigate(
@@ -286,7 +286,7 @@ class _CompanyCommercial extends ConsumerWidget {
                 PlatformRow(
                   title: 'Cobrança',
                   subtitle:
-                      '${platformText(billing['provider'], 'Sem provedor')} · ${platformText(billing['billingSubscriptionStatus'])}\nPróxima cobrança ${platformDate(billing['nextPaymentDate'])}',
+                      '${platformText(billing['provider'], 'Sem provedor')} · ${platformText(billing['billingSubscriptionStatus'])}\nPróxima cobrança ${platformCalendarDate(billing['nextPaymentDate'])}',
                 ),
               ],
             );

@@ -9,7 +9,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         'cash.workspace.error:${_operationalContext.currentRemoteUserId}',
         {
           if (message != null) 'message': message,
-          'at': DateTime.now().toIso8601String(),
+          'at': DateTime.now().toUtc().toIso8601String(),
         },
       );
 
@@ -393,7 +393,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
         'status': _isClosedWorkspace(status) ? 'fechado' : 'aberto',
         'fechada_em': _isClosedWorkspace(status)
             ? (server['closedAt'] as String? ??
-                  DateTime.now().toIso8601String())
+                  DateTime.now().toUtc().toIso8601String())
             : null,
       };
       late final int id;
@@ -402,7 +402,8 @@ extension CashWorkspaceOperations on SqliteCashRepository {
           'uuid': uuid,
           'usuario_id': _operationalContext.currentLocalUserId,
           'aberta_em':
-              server['openedAt'] as String? ?? DateTime.now().toIso8601String(),
+              server['openedAt'] as String? ??
+              DateTime.now().toUtc().toIso8601String(),
           'total_entradas_dinheiro_centavos': 0,
           'total_suprimentos_centavos': 0,
           'total_sangrias_centavos': 0,
@@ -439,7 +440,7 @@ extension CashWorkspaceOperations on SqliteCashRepository {
               'draft': draft,
               'sessionUuid': uuid,
               'employeeId': employee,
-              'archivedAt': DateTime.now().toIso8601String(),
+              'archivedAt': DateTime.now().toUtc().toIso8601String(),
               'message':
                   'Outro fechamento foi concluído na nuvem. Esta conferência local foi preservada e não foi aplicada.',
             },

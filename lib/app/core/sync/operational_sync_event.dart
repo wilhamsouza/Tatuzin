@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'dart:convert';
 import 'dart:math';
 
@@ -61,7 +63,9 @@ class OperationalSyncEvent {
       operation: _readRequiredString(json, 'operation'),
       entityLocalId: _readOptionalString(json, 'entityLocalId'),
       entityServerId: _readOptionalString(json, 'entityServerId'),
-      occurredAt: DateTime.parse(_readRequiredString(json, 'occurredAt')),
+      occurredAt: BusinessTime.parseInstant(
+        _readRequiredString(json, 'occurredAt'),
+      ),
       payload: payload is Map<String, dynamic>
           ? payload
           : const <String, dynamic>{},
@@ -86,7 +90,7 @@ class OperationalSyncEvent {
       operation: operation,
       entityLocalId: entityLocalId,
       entityServerId: entityServerId,
-      occurredAt: DateTime.parse(occurredAt),
+      occurredAt: BusinessTime.parseInstant(occurredAt),
       payload: decoded is Map<String, dynamic>
           ? decoded
           : const <String, dynamic>{},

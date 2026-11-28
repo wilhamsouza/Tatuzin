@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../domain/entities/sale_enums.dart';
 import 'sale_sync_payload.dart';
 
@@ -31,10 +33,10 @@ class RemoteSaleRecord {
       status: json['status'] as String? ?? 'active',
       totalAmountCents: json['totalAmountCents'] as int? ?? 0,
       totalCostCents: json['totalCostCents'] as int? ?? 0,
-      soldAt: DateTime.parse(json['soldAt'] as String),
+      soldAt: BusinessTime.parseInstant(json['soldAt'] as String),
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
       items: itemsJson is List
           ? itemsJson
                 .whereType<Map<String, dynamic>>()

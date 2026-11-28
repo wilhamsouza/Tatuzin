@@ -1827,7 +1827,9 @@ class _InvoicesSection extends StatelessWidget {
                             Text(_maskIdentifier(invoice.providerInvoiceId)),
                           ),
                           DataCell(
-                            Text(AdminFormatters.formatDate(invoice.dueAt)),
+                            Text(
+                              AdminFormatters.formatCalendarDate(invoice.dueAt),
+                            ),
                           ),
                           DataCell(
                             Text(AdminFormatters.formatDate(invoice.paidAt)),

@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -60,7 +61,10 @@ class _DashboardFeedState extends ConsumerState<_DashboardFeed> {
 
   void _scheduleNextDay() {
     final now = DateTime.now();
-    final nextDay = DateTime(now.year, now.month, now.day + 1);
+    final today = BusinessTime.calendarDay(now);
+    final nextDay = BusinessTime.calendarBoundary(
+      DateTime(today.year, today.month, today.day + 1),
+    );
     _midnightTimer = Timer(nextDay.difference(now), () {
       if (!mounted) return;
       ref.invalidate(dashboardDayProvider);
@@ -177,7 +181,7 @@ class _DashboardFeedState extends ConsumerState<_DashboardFeed> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${_greeting(DateTime.now())} • ${_dateLabel(DateTime.now())}',
+                        '${_greeting(BusinessTime.inZone(DateTime.now()))} • ${_dateLabel(BusinessTime.inZone(DateTime.now()))}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
@@ -492,7 +496,7 @@ class _DashboardFeedState extends ConsumerState<_DashboardFeed> {
   }
 
   void _openTodaySales(BuildContext context, WidgetRef ref) {
-    final now = DateTime.now();
+    final now = BusinessTime.calendarDay(DateTime.now());
     ref.read(saleHistorySearchQueryProvider.notifier).state = '';
     ref.read(saleHistoryStatusFilterProvider.notifier).state = null;
     ref.read(saleHistoryTypeFilterProvider.notifier).state = null;
@@ -800,7 +804,7 @@ class _RecentMovementTile extends StatelessWidget {
             ),
           ),
           Text(
-            AppFormatters.shortDateTime(movement.createdAt.toLocal()),
+            AppFormatters.shortDateTime(movement.createdAt),
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

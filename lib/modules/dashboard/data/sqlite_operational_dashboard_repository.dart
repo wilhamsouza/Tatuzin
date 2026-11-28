@@ -1,5 +1,8 @@
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
+import '../../../app/core/utils/business_time.dart';
+import '../../relatorios/data/support/report_sql_filters_support.dart';
+import '../../relatorios/domain/entities/report_filter.dart';
 import '../../caixa/data/cash_database_support.dart';
 import '../../caixa/data/cash_workspace_store.dart';
 import '../../caixa/domain/entities/cash_enums.dart';
@@ -15,24 +18,21 @@ class SqliteOperationalDashboardRepository
   @override
   Future<OperationalDashboardSnapshot> fetchSnapshot() async {
     final database = await _appDatabase.database;
-    final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final tomorrowStart = DateTime(
-      now.year,
-      now.month,
-      now.day + 1,
-    ).toIso8601String();
+    final today = BusinessTime.calendarDay(DateTime.now());
+    final period = ReportSqlFiltersSupport.dateRangeClause(
+      column: 'data_venda',
+      filter: ReportFilter(
+        start: today,
+        endExclusive: DateTime(today.year, today.month, today.day + 1),
+      ),
+    );
 
-    final salesRows = await database.rawQuery(
-      '''
+    final salesRows = await database.rawQuery('''
       SELECT COALESCE(SUM(valor_final_centavos), 0) AS total, COUNT(*) AS quantidade
       FROM ${TableNames.vendas}
       WHERE status = 'ativa'
-        AND data_venda >= ?
-        AND data_venda < ?
-    ''',
-      [todayStart, tomorrowStart],
-    );
+        ${period.sql}
+    ''', period.arguments);
 
     final cash = await CashDatabaseSupport.getOpenSessionRow(
       database,
@@ -82,7 +82,7 @@ class SqliteOperationalDashboardRepository
         criado_em
       FROM ${TableNames.caixaMovimentos}
       ${currentCashSessionId == null ? '' : 'WHERE sessao_id = ?'}
-      ORDER BY criado_em DESC, id DESC
+      ORDER BY ${BusinessTime.sqliteOrderTime('criado_em')} DESC, id DESC
       LIMIT 5
     ''', currentCashSessionId == null ? null : [currentCashSessionId]);
 
@@ -110,7 +110,7 @@ class SqliteOperationalDashboardRepository
     return OperationalDashboardRecentMovement(
       label: _movementLabel(type),
       amountCents: row['valor_centavos'] as int? ?? 0,
-      createdAt: DateTime.parse(row['criado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
       direction: _movementDirection(type),
       description: row['descricao'] as String?,
     );

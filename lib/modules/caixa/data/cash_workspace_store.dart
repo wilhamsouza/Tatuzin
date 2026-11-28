@@ -29,7 +29,7 @@ abstract final class CashWorkspaceStore {
     await db.insert(TableNames.configuracoes, {
       'chave': key,
       'valor_json': jsonEncode(value),
-      'atualizado_em': DateTime.now().toIso8601String(),
+      'atualizado_em': DateTime.now().toUtc().toIso8601String(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
