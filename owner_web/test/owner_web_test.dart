@@ -1482,7 +1482,10 @@ void main() {
             return OwnerReportsCatalog.fromMap(_reportsCatalogPayload());
           }),
         ],
-        child: MaterialApp.router(routerConfig: router),
+        child: MaterialApp.router(
+          theme: OwnerTheme.light(),
+          routerConfig: router,
+        ),
       ),
     );
     await tester.pump();
@@ -2018,6 +2021,7 @@ Widget _withProviders({
       ...overrides,
     ],
     child: MaterialApp(
+      theme: OwnerTheme.light(),
       home: Scaffold(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
