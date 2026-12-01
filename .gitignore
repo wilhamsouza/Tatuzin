@@ -35,7 +35,14 @@ migrate_working_dir/
 **/build/
 .env
 .env.*
+!backend/.env.example
 !backend/.env.production.example
+config/development.json
+*.dump
+*.backup
+*.sql.gz
+*.pem
+*.key
 backend/.local-postgres/
 _device_recovery/
 *.sqlite

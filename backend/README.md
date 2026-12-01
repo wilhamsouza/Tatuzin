@@ -1,5 +1,7 @@
 # Tatuzin Backend
 
+Configuração atual de continuidade: [Windows/WSL2](../docs/SETUP_WINDOWS.md), [publicação na VM](../docs/DEPLOYMENT.md) e [situação do projeto](../PROJECT_STATUS.md). Use PostgreSQL 16 nativo no WSL2 e credenciais locais geradas a partir de `.env.example`. Os exemplos históricos de Docker/PostgreSQL 17 abaixo são alternativas; não correspondem à topologia oficial atual.
+
 Backend de plataforma do Tatuzin.
 
 Este projeto nao e um backend generico de ERP completo. Hoje ele atua principalmente como camada de plataforma para autenticacao, sessao, licenciamento, multi-tenant administrativo e persistencia remota das entidades operacionais suportadas.

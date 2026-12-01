@@ -1,0 +1,6 @@
+{
+  "TATUZIN_API_BASE_URL": "http://127.0.0.1:4000/api",
+  "TATUZIN_OWNER_API_URL": "http://127.0.0.1:4000/api",
+  "TATUZIN_ADMIN_API_URL": "http://127.0.0.1:4000/api",
+  "TATUZIN_BUSINESS_TIME_ZONE": "America/Sao_Paulo"
+}
