@@ -49,7 +49,7 @@ class RemoteSalesByDayPoint {
 
   factory RemoteSalesByDayPoint.fromJson(Map<String, dynamic> json) {
     return RemoteSalesByDayPoint(
-      date: BusinessTime.parseInstant(json['date'] as String),
+      date: BusinessTime.parseDateOnly(json['date'] as String),
       salesCount: _readInt(json, 'salesCount'),
       salesAmountCents: _readInt(json, 'salesAmountCents'),
       salesCostCents: _readInt(json, 'salesCostCents'),
@@ -169,7 +169,7 @@ class RemoteCashConsolidatedPoint {
 
   factory RemoteCashConsolidatedPoint.fromJson(Map<String, dynamic> json) {
     return RemoteCashConsolidatedPoint(
-      date: BusinessTime.parseInstant(json['date'] as String),
+      date: BusinessTime.parseDateOnly(json['date'] as String),
       cashInflowCents: _readInt(json, 'cashInflowCents'),
       cashOutflowCents: _readInt(json, 'cashOutflowCents'),
       cashNetCents: _readInt(json, 'cashNetCents'),

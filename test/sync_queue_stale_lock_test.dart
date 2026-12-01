@@ -47,7 +47,7 @@ void main() {
 
       final repository = container.read(syncQueueRepositoryProvider);
       final database = await container.read(appDatabaseProvider).database;
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       await database.transaction((txn) async {
         await repository.enqueueMutation(
           txn,
@@ -146,7 +146,7 @@ void main() {
 
       final repository = container.read(syncQueueRepositoryProvider);
       final database = await container.read(appDatabaseProvider).database;
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       await database.transaction((txn) async {
         await repository.enqueueMutation(
           txn,
@@ -180,6 +180,12 @@ void main() {
         now: now,
       );
       expect(automaticEligible, isEmpty);
+
+      final eligibleAfterBackoff = await repository.listEligibleItems(
+        retryOnly: false,
+        now: nextRetryAt.add(const Duration(seconds: 1)),
+      );
+      expect(eligibleAfterBackoff, hasLength(1));
 
       final forcedEligible = await repository.listEligibleItems(
         retryOnly: false,
@@ -218,7 +224,7 @@ void main() {
 
       final repository = container.read(syncQueueRepositoryProvider);
       final database = await container.read(appDatabaseProvider).database;
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       await database.transaction((txn) async {
         await repository.enqueueMutation(
           txn,

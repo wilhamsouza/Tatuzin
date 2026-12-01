@@ -7,6 +7,7 @@ import 'package:tatuzin/app/core/session/app_user.dart';
 import 'package:tatuzin/app/core/session/auth_token_storage.dart';
 import 'package:tatuzin/app/core/session/company_context.dart';
 import 'package:tatuzin/modules/relatorios/data/analytics_report_repository.dart';
+import 'package:tatuzin/modules/relatorios/data/datasources/analytics_reports_remote_datasource.dart';
 import 'package:tatuzin/modules/relatorios/data/real/real_analytics_reports_remote_datasource.dart';
 import 'package:tatuzin/modules/relatorios/domain/entities/report_data_origin_notice.dart';
 import 'package:tatuzin/modules/relatorios/domain/entities/report_filter.dart';
@@ -16,6 +17,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'management_reports_server_first_test.dart' as reports_fakes;
 
 void main() {
+  test('series diarias preservam a data civil de vendas e caixa', () {
+    for (final raw in [
+      '2026-04-01',
+      '2026-04-01T00:00:00Z',
+      '2026-04-01T00:00:00+14:00',
+    ]) {
+      final sales = RemoteSalesByDayPoint.fromJson({'date': raw});
+      final cash = RemoteCashConsolidatedPoint.fromJson({'date': raw});
+      expect(sales.date, DateTime(2026, 4, 1));
+      expect(cash.date, DateTime(2026, 4, 1));
+    }
+  });
+
   test('datasource usa endpoint tenant de analytics sem companyId', () async {
     final apiClient = _RecordingApiClient();
     final datasource = RealAnalyticsReportsRemoteDatasource(

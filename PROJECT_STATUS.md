@@ -22,6 +22,7 @@ Havia 20 commits locais além de `d00aba19d58e7433bbf4280894fb8875fbc44c85`, de 
 - Visual: tema roxo comum, componentes compartilhados, ajustes de tabelas/filtros responsivos, alerta de estoque baixo e testes visuais/widget.
 - Infraestrutura de continuidade: documentação Windows/deploy, exemplos sem segredos, finais de linha e CI dos três projetos Flutter com o mesmo SDK.
 - Auditoria ampliada dos testes backend: o glob do script npm era expandido parcialmente pelo shell e executava somente 22 testes. A descoberta agora ocorre no Node, de modo consistente entre sistemas, com execução sequencial da suíte geral e de plataforma; integrações específicas dos módulos têm comandos separados. A fixture de resumo de custos passou a incluir ontem explicitamente, inclusive quando ele pertence ao mês anterior.
+- O CI também identificou o uso incorreto do parser de instantes nas datas civis das séries diárias de vendas/caixa. Ambos passaram a usar `parseDateOnly`, com regressão para datas simples e timestamps de compatibilidade. A fixture de locks/backoff da fila grava UTC explícito e confere a liberação após o prazo.
 
 ## Ambiente oficial preservado
 
