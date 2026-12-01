@@ -21,6 +21,7 @@ Havia 20 commits locais além de `d00aba19d58e7433bbf4280894fb8875fbc44c85`, de 
 - Horários: preservação do instante do pagamento, serialização de instantes e distinção entre datas civis e dia comercial `America/Sao_Paulo` no app, API, Owner e Admin.
 - Visual: tema roxo comum, componentes compartilhados, ajustes de tabelas/filtros responsivos, alerta de estoque baixo e testes visuais/widget.
 - Infraestrutura de continuidade: documentação Windows/deploy, exemplos sem segredos, finais de linha e CI dos três projetos Flutter com o mesmo SDK.
+- Auditoria ampliada dos testes backend: o glob do script npm era expandido parcialmente pelo shell e executava somente 22 testes. A descoberta agora ocorre no Node, de modo consistente entre sistemas, com execução sequencial da suíte geral e de plataforma; integrações específicas dos módulos têm comandos separados. A fixture de resumo de custos passou a incluir ontem explicitamente, inclusive quando ele pertence ao mês anterior.
 
 ## Ambiente oficial preservado
 
