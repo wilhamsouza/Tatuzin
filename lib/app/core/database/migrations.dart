@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../sync/operational_sync_event.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../utils/app_logger.dart';

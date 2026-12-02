@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:tatuzin/app/core/database/table_names.dart';
+import 'package:tatuzin/app/core/utils/business_time.dart';
 import 'package:tatuzin/modules/relatorios/data/sqlite_report_repository.dart';
 import 'package:tatuzin/modules/relatorios/domain/entities/report_period.dart';
 
@@ -32,7 +33,7 @@ void main() {
   test(
     'relatorio por variante separa grade e consolida venda, compra e estoque atual',
     () async {
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       final nowIso = now.toIso8601String();
 
       await database.insert(TableNames.produtos, {
@@ -113,7 +114,7 @@ void main() {
         'status': 'recebida',
         'valor_final_centavos': 7500,
         'valor_pendente_centavos': 0,
-        'data_compra': nowIso,
+        'data_compra': BusinessTime.dateOnly(BusinessTime.calendarDay(now)),
       });
 
       await database.insert(TableNames.itensCompra, {

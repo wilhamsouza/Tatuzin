@@ -1,4 +1,8 @@
+import '../utils/business_time.dart';
+
+import '../../../modules/caixa/data/cash_workspace_store.dart';
 import 'dart:convert';
+import '../../../modules/fiado/data/fiado_balance.dart';
 import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
@@ -38,6 +42,12 @@ class SqliteOperationalSyncQueueRepository
   Future<bool> enqueue(
     DatabaseExecutor db, {
     required OperationalSyncEvent event,
+  }) => enqueueInTransaction(db, event: event);
+
+  /// Allows local domain writers to append an event to their existing transaction.
+  static Future<bool> enqueueInTransaction(
+    DatabaseExecutor db, {
+    required OperationalSyncEvent event,
   }) async {
     if (!OperationalSyncPolicy.isLocalFirstEntity(event.entity)) {
       AppLogger.warn(
@@ -55,7 +65,21 @@ class SqliteOperationalSyncQueueRepository
       return false;
     }
 
-    final now = DateTime.now().toIso8601String();
+    final payload = Map<String, dynamic>.from(event.payload);
+    final sessionUuid =
+        payload['cashSessionUuid'] ?? payload['cashSessionLocalId'];
+    if (sessionUuid is String) {
+      final owner = await CashWorkspaceStore.read(
+        db,
+        'cash.owner:$sessionUuid',
+      );
+      if (owner['version'] == 3) {
+        payload['cashWorkspaceVersion'] = 3;
+        payload['cashSessionUuid'] = sessionUuid;
+        payload['cashEmployeeId'] = owner['employeeId'];
+      }
+    }
+    final now = DateTime.now().toUtc().toIso8601String();
     final id = await db.insert(
       TableNames.operationalSyncEvents,
       {
@@ -66,7 +90,7 @@ class SqliteOperationalSyncQueueRepository
         'entity_local_id': event.entityLocalId,
         'entity_server_id': event.entityServerId,
         'occurred_at': event.occurredAt.toUtc().toIso8601String(),
-        'payload_json': event.encodePayload(),
+        'payload_json': jsonEncode(payload),
         'status': OperationalSyncQueueStatus.pending.storageValue,
         'attempt_count': 0,
         'next_retry_at': null,
@@ -96,6 +120,20 @@ class SqliteOperationalSyncQueueRepository
     return true;
   }
 
+  Future<List<Map<String, Object?>>> _employeeRows(
+    DatabaseExecutor db,
+    List<Map<String, Object?>> rows,
+  ) async {
+    final context = await CashWorkspaceStore.read(db, 'cash.employee.context');
+    if (context['version'] != 3) return rows;
+    return rows.where((row) {
+      final payload =
+          jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
+      return payload['cashWorkspaceVersion'] != 3 ||
+          payload['cashEmployeeId'] == context['employeeId'];
+    }).toList();
+  }
+
   @override
   Future<List<OperationalSyncQueueItem>> listPending({
     required int limit,
@@ -107,6 +145,8 @@ class SqliteOperationalSyncQueueRepository
     final currentTime = now ?? DateTime.now();
     final failedStatus = OperationalSyncQueueStatus.failed.storageValue;
     final pendingStatus = OperationalSyncQueueStatus.pending.storageValue;
+    final retryDue = BusinessTime.sqliteWallComparison('next_retry_at', '<=');
+    final cutoffArgs = BusinessTime.sqliteInstantArguments(currentTime);
     late final String where;
     late final List<Object?> whereArgs;
     if (ignoreRetryBackoff) {
@@ -117,16 +157,17 @@ class SqliteOperationalSyncQueueRepository
     } else if (retryOnly) {
       where =
           'status = ? AND next_retry_at IS NOT NULL '
-          'AND next_retry_at <= ?';
-      whereArgs = <Object?>[failedStatus, currentTime.toIso8601String()];
+          'AND $retryDue';
+      whereArgs = <Object?>[failedStatus, ...cutoffArgs];
     } else {
       where =
-          '(status = ? OR (status = ? AND next_retry_at IS NOT NULL '
-          'AND next_retry_at <= ?))';
+          '((status = ? AND (next_retry_at IS NULL OR $retryDue)) '
+          'OR (status = ? AND next_retry_at IS NOT NULL AND $retryDue))';
       whereArgs = <Object?>[
         pendingStatus,
+        ...cutoffArgs,
         failedStatus,
-        currentTime.toIso8601String(),
+        ...cutoffArgs,
       ];
     }
     final rows = await database.query(
@@ -134,10 +175,12 @@ class SqliteOperationalSyncQueueRepository
       where: where,
       whereArgs: whereArgs,
       orderBy: 'created_at ASC, id ASC',
-      limit: limit,
     );
 
-    return rows.map(_mapRow).toList(growable: false);
+    return (await _employeeRows(
+      database,
+      rows,
+    )).take(limit).map(_mapRow).toList(growable: false);
   }
 
   @override
@@ -163,8 +206,8 @@ class SqliteOperationalSyncQueueRepository
       ''',
       <Object?>[
         OperationalSyncQueueStatus.pushing.storageValue,
-        startedAt.toIso8601String(),
-        startedAt.toIso8601String(),
+        startedAt.toUtc().toIso8601String(),
+        startedAt.toUtc().toIso8601String(),
         ...ids,
       ],
     );
@@ -235,6 +278,31 @@ class SqliteOperationalSyncQueueRepository
   }
 
   @override
+  Future<void> markDeferred(
+    OperationalSyncQueueItem item, {
+    required String code,
+    required String message,
+    required DateTime processedAt,
+    required DateTime nextRetryAt,
+  }) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      TableNames.operationalSyncEvents,
+      {
+        'status': OperationalSyncQueueStatus.pending.storageValue,
+        'next_retry_at': nextRetryAt.toUtc().toIso8601String(),
+        'error_code': code,
+        'error_message': message,
+        'updated_at': processedAt.toUtc().toIso8601String(),
+        'last_pushed_at': processedAt.toUtc().toIso8601String(),
+        'pushing_started_at': null,
+      },
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+  }
+
+  @override
   Future<void> markFailed(
     Iterable<OperationalSyncQueueItem> items, {
     required String message,
@@ -262,11 +330,11 @@ class SqliteOperationalSyncQueueRepository
       ''',
       <Object?>[
         OperationalSyncQueueStatus.failed.storageValue,
-        nextRetryAt?.toIso8601String(),
+        nextRetryAt?.toUtc().toIso8601String(),
         'SYNC_PUSH_FAILED',
         message,
-        failedAt.toIso8601String(),
-        failedAt.toIso8601String(),
+        failedAt.toUtc().toIso8601String(),
+        failedAt.toUtc().toIso8601String(),
         ...ids,
       ],
     );
@@ -279,7 +347,21 @@ class SqliteOperationalSyncQueueRepository
   }) async {
     final database = await _appDatabase.database;
     final currentTime = now ?? DateTime.now();
-    final cutoff = currentTime.subtract(staleAfter).toIso8601String();
+    final cutoff = BusinessTime.sqliteInstantArguments(
+      currentTime.subtract(staleAfter),
+    );
+    final stale = BusinessTime.sqliteWallComparison('pushing_started_at', '<=');
+    final eligible = await _employeeRows(
+      database,
+      await database.query(
+        TableNames.operationalSyncEvents,
+        where: 'status = ? AND pushing_started_at IS NOT NULL AND $stale',
+        whereArgs: [OperationalSyncQueueStatus.pushing.storageValue, ...cutoff],
+      ),
+    );
+    if (eligible.isEmpty) return 0;
+    final ids = eligible.map((row) => row['id']).toList();
+    final placeholders = List.filled(ids.length, '?').join(',');
     final recovered = await database.rawUpdate(
       '''
       UPDATE ${TableNames.operationalSyncEvents}
@@ -293,15 +375,16 @@ class SqliteOperationalSyncQueueRepository
         pushing_started_at = NULL
       WHERE status = ?
         AND pushing_started_at IS NOT NULL
-        AND pushing_started_at <= ?
+        AND $stale AND id IN ($placeholders)
       ''',
       <Object?>[
         OperationalSyncQueueStatus.pending.storageValue,
         'SYNC_PUSH_STALE',
         'Envio operacional anterior ficou interrompido e voltou para a fila.',
-        currentTime.toIso8601String(),
+        currentTime.toUtc().toIso8601String(),
         OperationalSyncQueueStatus.pushing.storageValue,
-        cutoff,
+        ...cutoff,
+        ...ids,
       ],
     );
 
@@ -337,7 +420,10 @@ class SqliteOperationalSyncQueueRepository
 
   @override
   Future<void> recordPullSucceeded({required DateTime completedAt}) async {
-    await _saveState(_lastPullSucceededAtKey, completedAt.toIso8601String());
+    await _saveState(
+      _lastPullSucceededAtKey,
+      completedAt.toUtc().toIso8601String(),
+    );
     await _deleteState(_lastPullErrorKey);
     await _deleteState(_lastPullErrorAtKey);
     if (!await _hasState(_lastSnapshotErrorKey)) {
@@ -352,7 +438,7 @@ class SqliteOperationalSyncQueueRepository
   }) async {
     await _saveState(_partialStatusKey, 'pushOkPullFailed');
     await _saveState(_lastPullErrorKey, _summarizeMessage(message));
-    await _saveState(_lastPullErrorAtKey, failedAt.toIso8601String());
+    await _saveState(_lastPullErrorAtKey, failedAt.toUtc().toIso8601String());
   }
 
   @override
@@ -363,7 +449,7 @@ class SqliteOperationalSyncQueueRepository
     await saveSnapshotVersion(serverFirstSnapshotVersion);
     await _saveState(
       _lastSnapshotSucceededAtKey,
-      completedAt.toIso8601String(),
+      completedAt.toUtc().toIso8601String(),
     );
     await _deleteState(_lastSnapshotErrorKey);
     await _deleteState(_lastSnapshotErrorAtKey);
@@ -379,7 +465,10 @@ class SqliteOperationalSyncQueueRepository
   }) async {
     await _saveState(_partialStatusKey, 'snapshotFailed');
     await _saveState(_lastSnapshotErrorKey, _summarizeMessage(message));
-    await _saveState(_lastSnapshotErrorAtKey, failedAt.toIso8601String());
+    await _saveState(
+      _lastSnapshotErrorAtKey,
+      failedAt.toUtc().toIso8601String(),
+    );
   }
 
   @override
@@ -394,9 +483,12 @@ class SqliteOperationalSyncQueueRepository
     final lastSnapshotErrorAt = _parseDateTime(
       await _readState(_lastSnapshotErrorAtKey),
     );
-    final rows = await database.query(
-      TableNames.operationalSyncEvents,
-      orderBy: 'updated_at DESC, id DESC',
+    final rows = await _employeeRows(
+      database,
+      await database.query(
+        TableNames.operationalSyncEvents,
+        orderBy: 'updated_at DESC, id DESC',
+      ),
     );
     if (rows.isEmpty &&
         partialStatus == null &&
@@ -443,7 +535,7 @@ class SqliteOperationalSyncQueueRepository
           errorCount++;
           break;
         case OperationalSyncQueueStatus.conflict:
-          conflictCount++;
+          if (row['financial_review_decision'] == null) conflictCount++;
           break;
       }
 
@@ -544,7 +636,7 @@ class SqliteOperationalSyncQueueRepository
       ],
     );
     var repaired = 0;
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now().toUtc().toIso8601String();
     for (final row in rows) {
       final rawPayload = row['payload_json'] as String? ?? '{}';
       final decoded = jsonDecode(rawPayload);
@@ -596,7 +688,7 @@ class SqliteOperationalSyncQueueRepository
       ],
     );
     var requeued = 0;
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now().toUtc().toIso8601String();
     for (final row in rows) {
       final decoded = jsonDecode(row['payload_json'] as String? ?? '{}');
       if (decoded is! Map<String, dynamic>) {
@@ -642,9 +734,33 @@ class SqliteOperationalSyncQueueRepository
     }
     final database = await _appDatabase.database;
     final placeholders = List.filled(resolvedIds.length, '?').join(', ');
-    final now = DateTime.now().toIso8601String();
-    return database.rawUpdate(
-      '''
+    final now = DateTime.now().toUtc().toIso8601String();
+    return database.transaction((txn) async {
+      var reviewed = 0;
+      for (final conflict in conflicts.where(
+        (item) =>
+            item.entity == 'fiadoReceipt' &&
+            item.status == 'RESOLVED' &&
+            [
+              'NOT_RECEIVED',
+              'REFUNDED_EXTERNALLY',
+              'CREDIT_AUTHORIZED',
+            ].contains(item.financialDecision),
+      )) {
+        reviewed += await txn.update(
+          TableNames.operationalSyncEvents,
+          {
+            'financial_review_decision': conflict.financialDecision,
+            'updated_at': now,
+          },
+          where:
+              "entity = 'fiadoReceipt' AND status = 'conflict' AND financial_review_decision IS NULL AND event_id = ?",
+          whereArgs: [conflict.eventId],
+        );
+      }
+      return reviewed +
+          await txn.rawUpdate(
+            '''
       UPDATE ${TableNames.operationalSyncEvents}
       SET
         status = ?,
@@ -654,15 +770,16 @@ class SqliteOperationalSyncQueueRepository
         next_retry_at = NULL,
         pushing_started_at = NULL,
         updated_at = ?
-      WHERE status = ? AND conflict_id IN ($placeholders)
+      WHERE status = ? AND entity <> 'fiadoReceipt' AND conflict_id IN ($placeholders)
       ''',
-      <Object?>[
-        OperationalSyncQueueStatus.duplicate.storageValue,
-        now,
-        OperationalSyncQueueStatus.conflict.storageValue,
-        ...resolvedIds,
-      ],
-    );
+            <Object?>[
+              OperationalSyncQueueStatus.duplicate.storageValue,
+              now,
+              OperationalSyncQueueStatus.conflict.storageValue,
+              ...resolvedIds,
+            ],
+          );
+    });
   }
 
   Future<void> _markTerminal({
@@ -675,22 +792,38 @@ class SqliteOperationalSyncQueueRepository
     String? conflictId,
   }) async {
     final database = await _appDatabase.database;
-    await database.update(
-      TableNames.operationalSyncEvents,
-      {
-        'status': status.storageValue,
-        'server_version': serverVersion,
-        'error_code': errorCode,
-        'error_message': errorMessage,
-        'conflict_id': conflictId,
-        'next_retry_at': null,
-        'updated_at': processedAt.toIso8601String(),
-        'last_pushed_at': processedAt.toIso8601String(),
-        'pushing_started_at': null,
-      },
-      where: 'event_id = ?',
-      whereArgs: [eventId],
-    );
+    await database.transaction((txn) async {
+      await txn.update(
+        TableNames.operationalSyncEvents,
+        {
+          'status': status.storageValue,
+          'server_version': serverVersion,
+          'error_code': errorCode,
+          'error_message': errorMessage,
+          'conflict_id': conflictId,
+          'next_retry_at': null,
+          'updated_at': processedAt.toUtc().toIso8601String(),
+          'last_pushed_at': processedAt.toUtc().toIso8601String(),
+          'pushing_started_at': null,
+        },
+        where: 'event_id = ?',
+        whereArgs: [eventId],
+      );
+      if (status == OperationalSyncQueueStatus.conflict ||
+          status == OperationalSyncQueueStatus.rejected) {
+        final rows = await txn.rawQuery(
+          'SELECT l.fiado_id FROM ${TableNames.fiadoLancamentos} l JOIN ${TableNames.operationalSyncEvents} e ON e.event_id=l.uuid WHERE e.entity=? AND e.event_id=?',
+          ['fiadoReceipt', eventId],
+        );
+        if (rows.isNotEmpty) {
+          await refreshFiadoEstimate(
+            txn,
+            rows.single['fiado_id'] as int,
+            processedAt.toUtc().toIso8601String(),
+          );
+        }
+      }
+    });
   }
 
   bool _isStalePushing(OperationalSyncQueueItem item, DateTime now) {
@@ -716,7 +849,7 @@ class SqliteOperationalSyncQueueRepository
 
   Future<void> _saveState(String key, String value) async {
     final database = await _appDatabase.database;
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now().toUtc().toIso8601String();
     await database.insert(
       TableNames.operationalSyncState,
       {'key': key, 'value': value, 'updated_at': now},
@@ -813,8 +946,8 @@ class SqliteOperationalSyncQueueRepository
       errorCode: row['error_code'] as String?,
       errorMessage: row['error_message'] as String?,
       conflictId: row['conflict_id'] as String?,
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
       pushingStartedAt: _parseDateTime(row['pushing_started_at']),
       lastPushedAt: _parseDateTime(row['last_pushed_at']),
     );

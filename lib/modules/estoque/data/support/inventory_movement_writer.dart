@@ -137,7 +137,9 @@ abstract final class InventoryMovementWriter {
       return;
     }
 
-    final createdAtIso = (createdAt ?? DateTime.now()).toIso8601String();
+    final createdAtIso = (createdAt ?? DateTime.now())
+        .toUtc()
+        .toIso8601String();
     final normalizedReason = _cleanNullable(reason);
     final normalizedNotes = _cleanNullable(notes);
     for (final change in normalizedChanges) {

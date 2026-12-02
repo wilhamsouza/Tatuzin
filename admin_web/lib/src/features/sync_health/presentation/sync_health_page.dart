@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/auth/admin_providers.dart';
@@ -906,13 +907,13 @@ class _EmptyState extends StatelessWidget {
 Color _statusColor(BuildContext context, String status) {
   switch (status) {
     case 'healthy':
-      return Colors.green.shade700;
+      return context.appColors.success.base;
     case 'attention':
-      return Colors.orange.shade800;
+      return context.appColors.warning.base;
     case 'sync_disabled':
-      return Colors.blueGrey.shade700;
+      return Theme.of(context).colorScheme.onSurfaceVariant;
     case 'license_inactive':
-      return Colors.red.shade700;
+      return context.appColors.danger.base;
     default:
       return Theme.of(context).colorScheme.secondary;
   }

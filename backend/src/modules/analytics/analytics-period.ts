@@ -1,3 +1,5 @@
+import { businessCalendarDay } from '../../shared/business-time';
+
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 export type AnalyticsDateRange = {
@@ -39,7 +41,7 @@ export function normalizeAnalyticsDateRange(input: {
 }): AnalyticsDateRange {
   const defaultDays = input.defaultDays ?? 30;
   const maxDays = input.maxDays ?? 180;
-  const normalizedToday = startOfUtcDay(new Date());
+  const normalizedToday = businessCalendarDay(new Date());
   const endDate =
     input.endDate == null
       ? normalizedToday

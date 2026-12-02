@@ -498,7 +498,7 @@ class AutoSyncCoordinator {
       'pending=${summaries.fold<int>(0, (total, summary) => total + summary.pendingForDisplay)} '
       'error=${summaries.fold<int>(0, (total, summary) => total + summary.errorCount)} '
       'blocked=${summaries.fold<int>(0, (total, summary) => total + summary.blockedCount)} '
-      'nextRetryAt=${nextRetryAt.toIso8601String()}',
+      'nextRetryAt=${nextRetryAt.toUtc().toIso8601String()}',
     );
 
     final now = _now();

@@ -7,6 +7,9 @@ class FiadoAccount {
     required this.clientName,
     required this.originalCents,
     required this.openCents,
+    this.confirmedOpenCents,
+    this.pendingCents = 0,
+    this.disputedCents = 0,
     required this.dueDate,
     required this.status,
     required this.createdAt,
@@ -22,6 +25,9 @@ class FiadoAccount {
   final String clientName;
   final int originalCents;
   final int openCents;
+  final int? confirmedOpenCents;
+  final int pendingCents;
+  final int disputedCents;
   final DateTime dueDate;
   final String status;
   final DateTime createdAt;

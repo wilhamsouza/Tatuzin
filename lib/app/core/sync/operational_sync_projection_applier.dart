@@ -1,4 +1,8 @@
+import '../utils/business_time.dart';
+import '../../../modules/caixa/data/cash_workspace_store.dart';
+import '../../../modules/caixa/data/cash_database_support.dart';
 import 'dart:convert';
+import '../../../modules/fiado/data/fiado_balance.dart';
 
 import 'package:sqflite/sqflite.dart';
 
@@ -6,6 +10,8 @@ import '../app_context/record_identity.dart';
 import '../database/app_database.dart';
 import '../database/table_names.dart';
 import '../utils/app_logger.dart';
+import '../utils/payment_method_note_codec.dart';
+import '../../../modules/vendas/domain/entities/sale_enums.dart';
 import 'operational_sync_policy.dart';
 import 'operational_sync_remote_datasource.dart';
 import 'sqlite_sync_metadata_repository.dart';
@@ -40,6 +46,121 @@ class SqliteOperationalSyncProjectionApplier
   final String? _companyRemoteId;
   final SqliteSyncMetadataRepository _syncMetadataRepository;
 
+  bool handlesFiado(OperationalSyncPulledEvent change) =>
+      change.entity == 'fiadoReceipt' ||
+      change.entity == 'fiadoReceiptReversal' ||
+      change.entity == 'fiadoDebtAdjustment' ||
+      change.entity == 'fiadoSaleCancellation' ||
+      change.entity == 'fiadoNoteRecovery' ||
+      (change.entity == 'sale' &&
+          (change.projection?['saleType'] == 'fiado' ||
+              change.payload['saleType'] == 'fiado' ||
+              change.projection?.containsKey('fiadoNote') == true));
+
+  Future<void> _applyVerifiedFiado(OperationalSyncPulledEvent change) async {
+    if (change.projection == null) {
+      throw StateError('Projeção de fiado indisponível.');
+    }
+    await apply(change);
+    if (change.entity != 'fiadoReceipt' &&
+        change.projection!['fiadoNote'] == null &&
+        change.projection!['status'] == 'active') {
+      final db = await _appDatabase.database;
+      final rows = await db.rawQuery(
+        'SELECT f.id FROM ${TableNames.fiado} f JOIN ${TableNames.vendas} v ON v.id=f.venda_id WHERE v.uuid=?',
+        [change.projection!['localUuid']],
+      );
+      if (rows.isEmpty) {
+        throw StateError('Abertura histórica aguarda conferência na origem.');
+      }
+    }
+  }
+
+  Future<bool> applyOrDeferFiado(OperationalSyncPulledEvent change) async {
+    try {
+      await _applyVerifiedFiado(change);
+      return true;
+    } on StateError catch (error) {
+      if (_companyRemoteId == null || change.serverVersion == null) rethrow;
+      final db = await _appDatabase.database;
+      await db.insert('fiado_pull_pending', {
+        'company_id': _companyRemoteId,
+        'server_version': change.serverVersion,
+        'received_at': DateTime.now().toUtc().toIso8601String(),
+        'reason': error.message,
+        'event_json': jsonEncode(change.toJson()),
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      return false;
+    }
+  }
+
+  Future<bool> hasPendingFiado() async {
+    final db = await _appDatabase.database;
+    return (await db.query(
+      'fiado_pull_pending',
+      columns: ['server_version'],
+      where: 'company_id=? AND applied_at IS NULL',
+      whereArgs: [_companyRemoteId],
+      limit: 1,
+    )).isNotEmpty;
+  }
+
+  Future<int> retryPendingFiado(OperationalSyncRemoteDataSource remote) async {
+    final db = await _appDatabase.database;
+    final rows = await db.query(
+      'fiado_pull_pending',
+      where: 'company_id=? AND applied_at IS NULL',
+      whereArgs: [_companyRemoteId],
+      orderBy: 'last_attempt, CAST(server_version AS INTEGER)',
+      limit: 100,
+    );
+    var applied = 0;
+    for (final row in rows) {
+      var change = OperationalSyncPulledEvent.fromJson(
+        jsonDecode(row['event_json'] as String) as Map<String, dynamic>,
+      );
+      final version = row['server_version'] as String;
+      final now = DateTime.now().toUtc().toIso8601String();
+      final decision = <String, Object?>{'last_attempt': now};
+      try {
+        // A recovered historical sale or a missing receipt projection may have
+        // gained evidence since its envelope was first persisted.
+        if (change.projection == null ||
+            change.entity != 'fiadoReceipt' ||
+            row['last_attempt'] != null) {
+          final page = await remote.pullChanges(
+            sinceVersion: (BigInt.parse(version) - BigInt.one).toString(),
+            features: [change.feature],
+            limit: 1,
+          );
+          final current = page.changes.firstOrNull;
+          if (current == null ||
+              current.eventId != change.eventId ||
+              current.serverVersion != version ||
+              current.entity != change.entity ||
+              current.entityServerId != change.entityServerId) {
+            throw StateError(
+              'Evento original ainda sem comprovação no servidor.',
+            );
+          }
+          change = current;
+        }
+        await _applyVerifiedFiado(change);
+        decision['applied_at'] = now;
+        applied++;
+      } on StateError catch (error) {
+        decision['reason'] = error.message;
+      }
+      await db.update(
+        'fiado_pull_pending',
+        decision,
+        where: 'company_id=? AND server_version=?',
+        whereArgs: [_companyRemoteId, version],
+      );
+    }
+    return applied;
+  }
+
   @override
   Future<void> apply(OperationalSyncPulledEvent change) async {
     if (!_isPdvLocalFirstEntity(change.entity)) {
@@ -52,6 +173,9 @@ class SqliteOperationalSyncProjectionApplier
 
     final projection = change.projection;
     if (projection == null) {
+      if (change.entity == 'fiadoReceipt') {
+        throw StateError('Recebimento remoto sem projeção verificável.');
+      }
       return;
     }
     _assertSameCompany(projection);
@@ -59,10 +183,32 @@ class SqliteOperationalSyncProjectionApplier
     final database = await _appDatabase.database;
     await database.transaction((txn) async {
       switch (change.entity) {
+        case 'fiadoConflictReview':
+          final decision = projection['decision'];
+          final original = _requiredString(
+            projection['originalEventId'],
+            'originalEventId',
+          );
+          if (![
+            'NOT_RECEIVED',
+            'REFUNDED_EXTERNALLY',
+            'CREDIT_AUTHORIZED',
+          ].contains(decision)) {
+            throw StateError('Decisão financeira desconhecida.');
+          }
+          await txn.update(
+            TableNames.operationalSyncEvents,
+            {'financial_review_decision': decision},
+            where:
+                "entity = 'fiadoReceipt' AND status = 'conflict' AND event_id = ?",
+            whereArgs: [original],
+          );
+          break;
         case 'cashSession':
           await _applyCashSession(txn, change, projection);
           break;
         case 'cashMovement':
+        case 'cashExpensePayment':
           await _applyCashMovement(txn, change, projection);
           break;
         case 'operationalOrder':
@@ -72,13 +218,28 @@ class SqliteOperationalSyncProjectionApplier
           await _applyOperationalOrderItem(txn, change, projection);
           break;
         case 'sale':
+        case 'fiadoNoteRecovery':
+        case 'fiadoSaleCancellation':
           await _applySale(txn, change, projection);
+          break;
+        case 'saleCustomerAssignment':
+        case 'saleCustomerLock':
+          await _applySaleCustomerAssignment(txn, projection);
           break;
         case 'saleItem':
           await _applySaleItem(txn, change, projection);
           break;
         case 'payment':
           await _applyPayment(txn, change, projection);
+          break;
+        case 'fiadoReceipt':
+          await _applyFiadoReceipt(txn, projection);
+          break;
+        case 'fiadoDebtAdjustment':
+          await _applyFiadoDebtAdjustment(txn, projection);
+          break;
+        case 'fiadoReceiptReversal':
+          await _applyFiadoReversal(txn, projection);
           break;
         case 'receipt':
           await _applyReceipt(txn, change, projection);
@@ -93,6 +254,307 @@ class SqliteOperationalSyncProjectionApplier
     });
   }
 
+  Future<void> _applyFiadoDebtAdjustment(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final uuid = _requiredString(
+      projection['adjustmentUuid'],
+      'adjustmentUuid',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final delta = projection['deltaCents'];
+    final revision = projection['confirmedLedgerRevision'];
+    if (delta is! int ||
+        delta == 0 ||
+        revision is! int ||
+        revision <= 0 ||
+        DateTime.tryParse(occurredAt) == null ||
+        projection['confirmedOpenCents'] is! int) {
+      throw StateError('Ajuste sem saldo e vínculo comprovados.');
+    }
+    final rows = await db.rawQuery(
+      'SELECT f.id, f.cliente_id FROM ${TableNames.fiado} f '
+      'JOIN ${TableNames.vendas} v ON v.id=f.venda_id JOIN ${TableNames.clientes} c ON c.id=f.cliente_id '
+      "WHERE f.uuid=? AND v.uuid=? AND c.uuid=? AND f.status<>'cancelado'",
+      [
+        projection['noteUuid'],
+        projection['saleUuid'],
+        projection['customerUuid'],
+      ],
+    );
+    if (rows.length != 1) throw StateError('Ajuste aguarda a nota de origem.');
+    final note = rows.single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid=?',
+      whereArgs: [uuid],
+    );
+    if (prior.isEmpty) {
+      await db.insert(TableNames.fiadoLancamentos, {
+        'uuid': uuid,
+        'fiado_id': note['id'],
+        'cliente_id': note['cliente_id'],
+        'tipo_lancamento': 'ajuste',
+        'valor_centavos': -delta,
+        'data_lancamento': occurredAt,
+        'observacao': 'Ajuste administrativo confirmado.',
+        'confirmed_by_pull': 1,
+      });
+    } else if (prior.single['tipo_lancamento'] != 'ajuste' ||
+        prior.single['fiado_id'] != note['id'] ||
+        prior.single['valor_centavos'] != -delta ||
+        prior.single['confirmed_by_pull'] != 1) {
+      throw StateError('Ajuste diverge do histórico local.');
+    }
+    await refreshFiadoEstimate(
+      db,
+      note['id'] as int,
+      occurredAt,
+      central: projection['confirmedOpenCents'],
+      revision: revision,
+    );
+  }
+
+  Future<void> _applyFiadoReversal(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final originalUuid = _requiredString(
+      projection['originalPaymentUuid'],
+      'originalPaymentUuid',
+    );
+    final reversalUuid = _requiredString(
+      projection['reversalUuid'],
+      'reversalUuid',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final amount = projection['amountCents'];
+    final revision = projection['confirmedLedgerRevision'];
+    if (amount is! int ||
+        amount <= 0 ||
+        revision is! int ||
+        revision <= 0 ||
+        DateTime.tryParse(occurredAt) == null ||
+        projection['confirmedOpenCents'] is! int) {
+      throw StateError('Estorno sem saldo e vínculos comprovados.');
+    }
+    final rows = await db.rawQuery(
+      'SELECT p.* FROM ${TableNames.fiadoLancamentos} p '
+      'JOIN ${TableNames.fiado} f ON f.id = p.fiado_id '
+      'JOIN ${TableNames.vendas} v ON v.id = f.venda_id '
+      'JOIN ${TableNames.clientes} c ON c.id = f.cliente_id '
+      "WHERE p.uuid = ? AND p.tipo_lancamento = 'pagamento' AND p.confirmed_by_pull = 1 "
+      "AND f.status <> 'cancelado' AND f.uuid = ? AND v.uuid = ? AND c.uuid = ?",
+      [
+        originalUuid,
+        projection['noteUuid'],
+        projection['saleUuid'],
+        projection['customerUuid'],
+      ],
+    );
+    if (rows.length != 1 ||
+        rows.single['valor_centavos'] != amount ||
+        PaymentMethodNoteCodec.parse(
+              rows.single['observacao'] as String?,
+            )?.dbValue !=
+            (projection['originalPaymentMethod'] ??
+                projection['paymentMethod'])) {
+      throw StateError('Estorno aguarda recebimento original e seus vínculos.');
+    }
+    final original = rows.single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ? OR reverses_payment_uuid = ?',
+      whereArgs: [reversalUuid, originalUuid],
+    );
+    if (prior.isEmpty) {
+      await db.insert(TableNames.fiadoLancamentos, {
+        'uuid': reversalUuid,
+        'fiado_id': original['fiado_id'],
+        'cliente_id': original['cliente_id'],
+        'tipo_lancamento': 'ajuste',
+        'valor_centavos': -amount,
+        'data_lancamento': occurredAt,
+        'observacao': PaymentMethodNoteCodec.withPaymentMethod(
+          'Estorno de recebimento confirmado.',
+          paymentMethod: PaymentMethodX.fromDb(
+            projection['paymentMethod'] as String,
+          ),
+        ),
+        'reverses_payment_uuid': originalUuid,
+        'confirmed_by_pull': 1,
+      });
+    } else if (prior.length != 1 ||
+        prior.single['uuid'] != reversalUuid ||
+        prior.single['reverses_payment_uuid'] != originalUuid ||
+        prior.single['valor_centavos'] != -amount ||
+        prior.single['fiado_id'] != original['fiado_id']) {
+      throw StateError('O estorno diverge do histórico local.');
+    }
+    await refreshFiadoEstimate(
+      db,
+      original['fiado_id'] as int,
+      occurredAt,
+      central: projection['confirmedOpenCents'],
+      revision: revision,
+    );
+  }
+
+  Future<void> _applyFiadoReceipt(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final company = _requiredString(projection['companyId'], 'companyId');
+    if (_companyRemoteId == null || company != _companyRemoteId) {
+      throw StateError('Empresa do recebimento não pode ser comprovada.');
+    }
+    final paymentUuid = _requiredString(
+      projection['paymentUuid'],
+      'paymentUuid',
+    );
+    final saleUuid = _requiredString(projection['saleUuid'], 'saleUuid');
+    final customerUuid = _requiredString(
+      projection['customerUuid'],
+      'customerUuid',
+    );
+    final method = _requiredString(
+      projection['paymentMethod'],
+      'paymentMethod',
+    );
+    final occurredAt = _requiredString(projection['occurredAt'], 'occurredAt');
+    final amount = projection['amountCents'];
+    if (amount is! int ||
+        amount <= 0 ||
+        !['dinheiro', 'pix', 'cartao'].contains(method) ||
+        DateTime.tryParse(occurredAt) == null) {
+      throw StateError('Recebimento remoto inválido.');
+    }
+    final debts = await db.rawQuery(
+      '''
+      SELECT f.id, f.uuid, f.cliente_id, f.valor_aberto_centavos, f.valor_original_centavos,
+             f.status, c.saldo_devedor_centavos
+      FROM ${TableNames.fiado} f
+      JOIN ${TableNames.vendas} v ON v.id = f.venda_id
+      JOIN ${TableNames.clientes} c ON c.id = f.cliente_id
+      WHERE v.uuid = ? AND c.uuid = ? LIMIT 1
+    ''',
+      [saleUuid, customerUuid],
+    );
+    if (debts.length != 1) {
+      throw StateError(
+        'Venda ou cliente do fiado ainda não está disponível localmente.',
+      );
+    }
+    final debt = debts.single;
+    final central = projection['confirmedOpenCents'];
+    if (projection.containsKey('confirmedOpenCents') &&
+        (projection['noteUuid'] != debt['uuid'] ||
+            debt['status'] == 'cancelado')) {
+      throw StateError('Identidade ou situação da nota requer conferência.');
+    }
+    final revision = projection['confirmedLedgerRevision'] as int?;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ?',
+      whereArgs: [paymentUuid],
+      limit: 1,
+    );
+    if (prior.isNotEmpty) {
+      final row = prior.single;
+      if (row['fiado_id'] != debt['id'] ||
+          row['cliente_id'] != debt['cliente_id'] ||
+          row['tipo_lancamento'] != 'pagamento' ||
+          row['valor_centavos'] != amount ||
+          PaymentMethodNoteCodec.parse(row['observacao'] as String?)?.dbValue !=
+              method) {
+        throw StateError(
+          'Identidade do recebimento remoto diverge do histórico local.',
+        );
+      }
+      await db.update(
+        TableNames.fiadoLancamentos,
+        {'confirmed_by_pull': 1},
+        where: 'id=?',
+        whereArgs: [row['id']],
+      );
+      if (central != null || revision != null) {
+        // A closed support conflict alone does not prove this receipt was posted.
+        await db.update(
+          TableNames.operationalSyncEvents,
+          {'status': 'duplicate'},
+          where:
+              "entity = 'fiadoReceipt' AND event_id = ? AND status IN ('conflict','rejected')",
+          whereArgs: [paymentUuid],
+        );
+        await refreshFiadoEstimate(
+          db,
+          debt['id'] as int,
+          occurredAt,
+          central: central,
+          revision: revision,
+        );
+      }
+      return;
+    }
+    final open = debt['valor_aberto_centavos'] as int;
+    final customerDebt = debt['saldo_devedor_centavos'] as int;
+    if (central == null &&
+        (!['pendente', 'parcial'].contains(debt['status']) ||
+            open < amount ||
+            customerDebt < amount)) {
+      throw StateError(
+        'Recebimento remoto diverge do saldo local; revise as operações pendentes.',
+      );
+    }
+    final remaining = open - amount;
+    final appliedAt = DateTime.now().toUtc().toIso8601String();
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': paymentUuid,
+      'confirmed_by_pull': 1,
+      'fiado_id': debt['id'],
+      'cliente_id': debt['cliente_id'],
+      'tipo_lancamento': 'pagamento',
+      'valor_centavos': amount,
+      'data_lancamento': occurredAt,
+      'observacao': PaymentMethodNoteCodec.withPaymentMethod(
+        'Recebimento sincronizado.',
+        paymentMethod: PaymentMethodX.fromDb(method),
+      ),
+      'caixa_movimento_id': null,
+    });
+    if (central != null) {
+      await refreshFiadoEstimate(
+        db,
+        debt['id'] as int,
+        occurredAt,
+        central: central,
+        revision: revision,
+      );
+      return;
+    }
+    await db.update(
+      TableNames.fiado,
+      {
+        'valor_aberto_centavos': remaining,
+        'status': remaining == 0 ? 'quitado' : 'parcial',
+        'atualizado_em': appliedAt,
+        'quitado_em': remaining == 0 ? occurredAt : null,
+      },
+      where: 'id = ?',
+      whereArgs: [debt['id']],
+    );
+    await db.update(
+      TableNames.clientes,
+      {
+        'saldo_devedor_centavos': customerDebt - amount,
+        'atualizado_em': appliedAt,
+      },
+      where: 'id = ?',
+      whereArgs: [debt['cliente_id']],
+    );
+  }
+
   Future<void> _applyCashSession(
     DatabaseExecutor db,
     OperationalSyncPulledEvent change,
@@ -100,11 +562,53 @@ class SqliteOperationalSyncProjectionApplier
   ) async {
     final remoteId = _requiredRemoteId(change, projection);
     final localUuid = _localUuid(change, projection, 'cash-session:$remoteId');
+    final existingLocal = await db.query(
+      TableNames.caixaSessoes,
+      columns: ['id'],
+      where: 'uuid = ?',
+      whereArgs: [localUuid],
+      limit: 1,
+    );
+    if (existingLocal.isEmpty) {
+      await CashWorkspaceStore.write(db, 'cash.remote:$localUuid', {
+        'remote': true,
+      });
+      final opening = _map(projection['openingDetails']);
+      if (opening.isNotEmpty) {
+        await CashWorkspaceStore.write(db, 'cash.opening:$localUuid', opening);
+      }
+      final closing = _map(projection['closingDetails']);
+      if (closing.isNotEmpty) {
+        await CashWorkspaceStore.write(db, 'cash.closing:$localUuid', closing);
+      }
+    }
+    final localOpening = await CashWorkspaceStore.read(
+      db,
+      'cash.opening:$localUuid',
+    );
+    final remoteMarker = await CashWorkspaceStore.read(
+      db,
+      'cash.remote:$localUuid',
+    );
+    if (existingLocal.isNotEmpty &&
+        localOpening['version'] == 2 &&
+        remoteMarker.isEmpty) {
+      await _markRemoteSynced(
+        db,
+        featureKey: _featureForEntity('cashSession'),
+        localId: existingLocal.first['id'] as int,
+        localUuid: localUuid,
+        remoteId: remoteId,
+        createdAtIso: _iso(projection['openedAt']) ?? change.occurredAtIso,
+        updatedAtIso: _iso(projection['updatedAt']) ?? change.occurredAtIso,
+      );
+      return;
+    }
     final openedAt = _iso(projection['openedAt']) ?? change.occurredAtIso;
     final updatedAt =
         _iso(projection['updatedAt']) ??
         _iso(projection['materializedAt']) ??
-        change.materializedAt?.toIso8601String() ??
+        change.materializedAt?.toUtc().toIso8601String() ??
         openedAt;
     final totals = _map(projection['totals']);
     final status = _cashSessionStatus(_string(projection['status']));
@@ -253,7 +757,7 @@ class SqliteOperationalSyncProjectionApplier
     final updatedAt =
         _iso(timestamps['updatedAt']) ??
         _iso(projection['updatedAt']) ??
-        change.materializedAt?.toIso8601String() ??
+        change.materializedAt?.toUtc().toIso8601String() ??
         createdAt;
     final status = _orderStatus(_string(projection['status']));
     final localId = await _upsertByRemoteOrUuid(
@@ -318,7 +822,8 @@ class SqliteOperationalSyncProjectionApplier
     final productVariantId = await _resolveVariantLocalId(db, projection);
     final localUuid = _localUuid(change, projection, 'order-item:$remoteId');
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     final totals = _map(projection['totals']);
     final localId = await _upsertByRemoteOrUuid(
       db,
@@ -374,15 +879,34 @@ class SqliteOperationalSyncProjectionApplier
         : await db.query(
             TableNames.vendas,
             columns: const [
+              'status',
+              'tipo_venda',
+              'valor_final_centavos',
               'valor_recebido_imediato_centavos',
               'haver_utilizado_centavos',
               'haver_gerado_centavos',
+              'cliente_id',
+              'customer_assignment_revision',
+              'seller_remote_user_id',
             ],
             where: 'id = ?',
             whereArgs: [existingLocalId],
             limit: 1,
           );
     final existingRow = existingRows.isEmpty ? null : existingRows.first;
+    final incomingRevision =
+        _int(projection['customerAssignmentRevision']) ?? 0;
+    final existingRevision =
+        _int(existingRow?['customer_assignment_revision']) ?? 0;
+    int? saleClientId = existingRow?['cliente_id'] as int?;
+    if (projection.containsKey('customerId') &&
+        incomingRevision >= existingRevision) {
+      saleClientId = await _assignmentCustomerId(
+        db,
+        projection['customerId'],
+        _map(projection['fiadoNote'])['customerUuid'],
+      );
+    }
     final finalAmountCents =
         _int(totals['totalAmountCents']) ??
         _int(projection['totalCents']) ??
@@ -390,6 +914,29 @@ class SqliteOperationalSyncProjectionApplier
         _int(change.payload['totalCents']) ??
         _int(change.payload['amountCents']) ??
         0;
+    final cancellation = _map(projection['fiadoCancellation']);
+    final isFiadoCancellation =
+        cancellation.isNotEmpty && projection['status'] == 'canceled';
+    if (projection.containsKey('fiadoNote') &&
+        existingRow?['status'] == 'cancelada' &&
+        !isFiadoCancellation) {
+      final verified = await db.rawQuery(
+        'SELECT l.id FROM ${TableNames.fiadoLancamentos} l JOIN ${TableNames.fiado} f ON f.id=l.fiado_id '
+        "WHERE f.venda_id=? AND f.uuid=? AND l.tipo_lancamento='cancelamento' AND l.confirmed_by_pull=1",
+        [existingLocalId, _map(projection['fiadoNote'])['localUuid']],
+      );
+      if (verified.isNotEmpty) return;
+    }
+    if (projection.containsKey('fiadoNote') &&
+        existingRow != null &&
+        (existingRow['status'] != 'ativa' &&
+                !(isFiadoCancellation &&
+                    existingRow['status'] == 'cancelada') ||
+            existingRow['tipo_venda'] != 'fiado' ||
+            existingRow['cliente_id'] != saleClientId ||
+            existingRow['valor_final_centavos'] != finalAmountCents)) {
+      throw StateError('A venda local diverge da abertura de fiado.');
+    }
     final subtotalCents =
         _int(totals['subtotalCents']) ??
         _int(projection['subtotalCents']) ??
@@ -439,7 +986,13 @@ class SqliteOperationalSyncProjectionApplier
       tableName: TableNames.vendas,
       values: <String, Object?>{
         'uuid': localUuid,
-        'cliente_id': null,
+        'cliente_id': saleClientId,
+        'customer_assignment_revision': incomingRevision > existingRevision
+            ? incomingRevision
+            : existingRevision,
+        'seller_remote_user_id':
+            _string(projection['sellerUserId']) ??
+            existingRow?['seller_remote_user_id'],
         'tipo_venda': saleType,
         'forma_pagamento': paymentMethod,
         'status': _saleStatus(_string(projection['status'])),
@@ -459,7 +1012,10 @@ class SqliteOperationalSyncProjectionApplier
         'observacao': null,
         'cancelada_em':
             _saleStatus(_string(projection['status'])) == 'cancelada'
-            ? (change.materializedAt?.toIso8601String() ?? createdAt)
+            ? (_iso(cancellation['occurredAt']) ??
+                  _iso(projection['canceledAt']) ??
+                  change.materializedAt?.toUtc().toIso8601String() ??
+                  createdAt)
             : null,
         'venda_origem_id': null,
       },
@@ -473,6 +1029,269 @@ class SqliteOperationalSyncProjectionApplier
       remoteId: remoteId,
       createdAtIso: createdAt,
       updatedAtIso: createdAt,
+    );
+    if (projection.containsKey('fiadoNote')) {
+      final note = _map(projection['fiadoNote']);
+      if (_companyRemoteId == null ||
+          note['companyId'] != _companyRemoteId ||
+          projection['companyId'] != _companyRemoteId ||
+          note['version'] != 1 ||
+          note['saleUuid'] != localUuid ||
+          saleType != 'fiado' ||
+          (projection['status'] != 'active' && !isFiadoCancellation) ||
+          localId <= 0 ||
+          saleClientId == null ||
+          note['originalCents'] is! int ||
+          note['originalCents'] != finalAmountCents ||
+          finalAmountCents < 0) {
+        throw StateError('A abertura do fiado diverge da venda.');
+      }
+      final actual = (await db.query(
+        TableNames.vendas,
+        columns: ['uuid'],
+        where: 'id=?',
+        whereArgs: [localId],
+      )).single['uuid'];
+      if (actual != localUuid) {
+        if (actual != projection['materializedSaleUuid'] ||
+            await _findIdByUuid(db, TableNames.vendas, localUuid) != null) {
+          throw StateError('Identidade da venda local requer conferência.');
+        }
+        await db.update(
+          TableNames.vendas,
+          {'uuid': localUuid},
+          where: 'id=?',
+          whereArgs: [localId],
+        );
+      }
+      await _applyFiadoOpening(db, note, localId, saleClientId);
+      if (isFiadoCancellation) {
+        await _applyFiadoCancellation(db, note, cancellation, localId);
+      } else if (note['confirmedOpenCents'] != null ||
+          note['confirmedLedgerRevision'] != null) {
+        final noteId = await _findIdByUuid(
+          db,
+          TableNames.fiado,
+          note['localUuid'] as String,
+        );
+        await refreshFiadoEstimate(
+          db,
+          noteId!,
+          createdAt,
+          central: note['confirmedOpenCents'],
+          revision: note['confirmedLedgerRevision'] as int?,
+        );
+      }
+    }
+  }
+
+  Future<void> _applyFiadoCancellation(
+    DatabaseExecutor db,
+    Map<String, dynamic> note,
+    Map<String, dynamic> cancellation,
+    int saleId,
+  ) async {
+    final uuid = _requiredString(cancellation['uuid'], 'cancellation uuid');
+    final at = _requiredString(
+      cancellation['occurredAt'],
+      'cancellation occurredAt',
+    );
+    final account = (await db.query(
+      TableNames.fiado,
+      where: 'venda_id = ?',
+      whereArgs: [saleId],
+    )).single;
+    final prior = await db.query(
+      TableNames.fiadoLancamentos,
+      where: 'uuid = ?',
+      whereArgs: [uuid],
+    );
+    if (prior.isNotEmpty &&
+        prior.single['fiado_id'] == account['id'] &&
+        prior.single['tipo_lancamento'] == 'cancelamento' &&
+        account['status'] == 'cancelado') {
+      return;
+    }
+    if (prior.isNotEmpty ||
+        account['status'] == 'cancelado' ||
+        account['uuid'] != note['localUuid']) {
+      throw StateError('Cancelamento diverge do histórico local.');
+    }
+    final open = account['valor_aberto_centavos'] as int;
+    final customer = account['cliente_id'];
+    final updated = await db.rawUpdate(
+      'UPDATE ${TableNames.clientes} SET saldo_devedor_centavos = saldo_devedor_centavos - ? '
+      'WHERE id = ? AND saldo_devedor_centavos >= ?',
+      [open, customer, open],
+    );
+    if (updated != 1) throw StateError('Saldo do cliente exige conferência.');
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': uuid,
+      'fiado_id': account['id'],
+      'cliente_id': customer,
+      'tipo_lancamento': 'cancelamento',
+      'valor_centavos': note['originalCents'],
+      'data_lancamento': at,
+      'observacao': 'Venda cancelada na conciliação central.',
+      'confirmed_by_pull': 1,
+    });
+    await db.update(
+      TableNames.fiado,
+      {
+        'status': 'cancelado',
+        'valor_aberto_centavos': 0,
+        'confirmed_open_cents': null,
+        'atualizado_em': at,
+        'quitado_em': null,
+      },
+      where: 'id = ?',
+      whereArgs: [account['id']],
+    );
+  }
+
+  Future<void> _applyFiadoOpening(
+    DatabaseExecutor db,
+    Map<String, dynamic> note,
+    int saleId,
+    int customerId,
+  ) async {
+    String field(String name) {
+      final value = note[name];
+      if (value is! String || value.trim().isEmpty) {
+        throw StateError('Nota sem $name.');
+      }
+      return value;
+    }
+
+    final uuid = field('localUuid');
+    final opening = field('openingUuid');
+    final due = BusinessTime.dateOnly(
+      BusinessTime.parseDateOnly(field('dueAt')),
+    );
+    final opened = BusinessTime.parseInstant(
+      field('openedAt'),
+    ).toIso8601String();
+    final original = note['originalCents'] as int;
+    final customer = await db.query(
+      TableNames.clientes,
+      where: 'id = ? AND uuid = ?',
+      whereArgs: [customerId, field('customerUuid')],
+    );
+    if (customer.isEmpty ||
+        DateTime.tryParse(due) == null ||
+        DateTime.tryParse(opened) == null) {
+      throw StateError('Cliente ou datas da abertura não conferem.');
+    }
+    final prior = await db.query(
+      TableNames.fiado,
+      where: 'uuid = ? OR venda_id = ?',
+      whereArgs: [uuid, saleId],
+    );
+    if (prior.isNotEmpty) {
+      final row = prior.single;
+      final entries = await db.query(
+        TableNames.fiadoLancamentos,
+        where: "fiado_id = ? AND tipo_lancamento = 'abertura'",
+        whereArgs: [row['id']],
+      );
+      if (row['uuid'] != uuid ||
+          row['venda_id'] != saleId ||
+          row['cliente_id'] != customerId ||
+          row['valor_original_centavos'] != original ||
+          BusinessTime.dateOnly(
+                BusinessTime.parseDateOnly(row['vencimento'] as String),
+              ) !=
+              due ||
+          BusinessTime.parseInstant(
+                row['criado_em'] as String,
+              ).toIso8601String() !=
+              opened ||
+          entries.length != 1 ||
+          entries.single['uuid'] != opening ||
+          entries.single['valor_centavos'] != original ||
+          entries.single['cliente_id'] != customerId) {
+        throw StateError('A abertura remota diverge do histórico local.');
+      }
+      return;
+    }
+    if (await _findIdByUuid(db, TableNames.fiadoLancamentos, opening) != null) {
+      throw StateError('Identidade da abertura já usada em outro lançamento.');
+    }
+    final id = await db.insert(TableNames.fiado, {
+      'uuid': uuid,
+      'venda_id': saleId,
+      'cliente_id': customerId,
+      'valor_original_centavos': original,
+      'valor_aberto_centavos': original,
+      'status': 'pendente',
+      'vencimento': due,
+      'criado_em': opened,
+      'atualizado_em': opened,
+    });
+    await db.insert(TableNames.fiadoLancamentos, {
+      'uuid': opening,
+      'fiado_id': id,
+      'cliente_id': customerId,
+      'tipo_lancamento': 'abertura',
+      'valor_centavos': original,
+      'data_lancamento': opened,
+    });
+    await db.rawUpdate(
+      'UPDATE ${TableNames.clientes} SET saldo_devedor_centavos = saldo_devedor_centavos + ? WHERE id = ?',
+      [original, customerId],
+    );
+  }
+
+  Future<int?> _assignmentCustomerId(
+    DatabaseExecutor db,
+    Object? remoteId,
+    Object? uuid,
+  ) async {
+    if (remoteId == null && uuid == null) return null;
+    final rows = await db.rawQuery(
+      '''SELECT c.id FROM ${TableNames.clientes} c
+      LEFT JOIN ${TableNames.syncRegistros} s ON s.feature_key=? AND s.local_id=c.id
+      WHERE (? IS NOT NULL AND s.remote_id=?) OR (? IS NOT NULL AND c.uuid=?) LIMIT 1''',
+      [SyncFeatureKeys.customers, remoteId, remoteId, uuid, uuid],
+    );
+    if (rows.isEmpty) {
+      throw StateError('Cliente remoto ainda não disponível no cache local.');
+    }
+    return rows.single['id'] as int;
+  }
+
+  Future<void> _applySaleCustomerAssignment(
+    DatabaseExecutor db,
+    Map<String, dynamic> projection,
+  ) async {
+    final rows = await db.query(
+      TableNames.vendas,
+      where: 'uuid=?',
+      whereArgs: [projection['saleUuid']],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      throw StateError('Venda da associação ainda não disponível localmente.');
+    }
+    final revision = _int(projection['revision']);
+    if (revision == null ||
+        revision < (rows.single['customer_assignment_revision'] as int)) {
+      return;
+    }
+    final customer = await _assignmentCustomerId(
+      db,
+      projection['customerServerId'],
+      projection['customerUuid'],
+    );
+    await db.update(
+      TableNames.vendas,
+      {
+        'cliente_id': customer,
+        'customer_assignment_revision': revision,
+        if (projection['locked'] == true) 'customer_assignment_locked': 1,
+      },
+      where: 'id=?',
+      whereArgs: [rows.single['id']],
     );
   }
 
@@ -494,7 +1313,8 @@ class SqliteOperationalSyncProjectionApplier
     final localUuid = _localUuid(change, projection, 'sale-item:$remoteId');
     final totals = _map(projection['totals']);
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     final totalPriceCents =
         _int(totals['totalPriceCents']) ?? _int(totals['totalCents']) ?? 0;
     final localId = await _upsertByRemoteOrUuid(
@@ -668,7 +1488,8 @@ class SqliteOperationalSyncProjectionApplier
           'status': _stockReservationStatus(_string(projection['status'])),
           'quantidade_mil': _int(projection['quantityMil']) ?? 0,
           'atualizado_em':
-              change.materializedAt?.toIso8601String() ?? change.occurredAtIso,
+              change.materializedAt?.toUtc().toIso8601String() ??
+              change.occurredAtIso,
         },
         where: 'id = ?',
         whereArgs: [existingLocalId],
@@ -688,7 +1509,8 @@ class SqliteOperationalSyncProjectionApplier
       remoteId: remoteId,
       createdAtIso: change.occurredAtIso,
       updatedAtIso:
-          change.materializedAt?.toIso8601String() ?? change.occurredAtIso,
+          change.materializedAt?.toUtc().toIso8601String() ??
+          change.occurredAtIso,
     );
   }
 
@@ -726,7 +1548,8 @@ class SqliteOperationalSyncProjectionApplier
 
     final localUuid = _localUuid(change, projection, 'deduction:$remoteId');
     final nowIso =
-        change.materializedAt?.toIso8601String() ?? change.occurredAtIso;
+        change.materializedAt?.toUtc().toIso8601String() ??
+        change.occurredAtIso;
     await _insertInventoryMovementIfAvailable(
       db,
       uuid: localUuid,
@@ -820,7 +1643,7 @@ class SqliteOperationalSyncProjectionApplier
     required String createdAtIso,
     required String updatedAtIso,
   }) async {
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final existing = await _syncMetadataRepository.findByRemoteId(
       db,
       featureKey: featureKey,
@@ -927,17 +1750,8 @@ class SqliteOperationalSyncProjectionApplier
     return rows.first['id'] as int?;
   }
 
-  Future<int?> _findCurrentCashSessionId(DatabaseExecutor db) async {
-    final rows = await db.query(
-      TableNames.caixaSessoes,
-      columns: const ['id'],
-      where: 'status = ?',
-      whereArgs: const ['aberto'],
-      orderBy: 'aberta_em DESC, id DESC',
-      limit: 1,
-    );
-    return rows.isEmpty ? null : rows.first['id'] as int?;
-  }
+  Future<int?> _findCurrentCashSessionId(DatabaseExecutor db) async =>
+      (await CashDatabaseSupport.getOpenSessionRow(db))?['id'] as int?;
 
   Future<int> _readStockMil(
     DatabaseExecutor db, {
@@ -976,7 +1790,7 @@ class SqliteOperationalSyncProjectionApplier
         TableNames.produtos,
         {
           'estoque_mil': stockMil,
-          'atualizado_em': DateTime.now().toIso8601String(),
+          'atualizado_em': DateTime.now().toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [productId],
@@ -986,7 +1800,7 @@ class SqliteOperationalSyncProjectionApplier
       TableNames.produtoVariantes,
       {
         'estoque_mil': stockMil,
-        'atualizado_em': DateTime.now().toIso8601String(),
+        'atualizado_em': DateTime.now().toUtc().toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [productVariantId],
@@ -1184,10 +1998,7 @@ class SqliteOperationalSyncProjectionApplier
     return '[pm:$cleanedPaymentMethod] ${cleanedDescription ?? ''}'.trim();
   }
 
-  String? _encodeSessionNotes({
-    String? visibleNotes,
-    String? operatorName,
-  }) {
+  String? _encodeSessionNotes({String? visibleNotes, String? operatorName}) {
     final cleanedVisibleNotes = _clean(visibleNotes);
     final cleanedOperatorName = _clean(operatorName);
     final lines = <String>[];
@@ -1248,7 +2059,7 @@ class SqliteOperationalSyncProjectionApplier
     if (raw == null) {
       return null;
     }
-    return DateTime.tryParse(raw)?.toIso8601String() ?? raw;
+    return BusinessTime.tryParseInstant(raw)?.toIso8601String() ?? raw;
   }
 
   static String? _clean(String? value) {
@@ -1258,5 +2069,5 @@ class SqliteOperationalSyncProjectionApplier
 }
 
 extension on OperationalSyncPulledEvent {
-  String get occurredAtIso => occurredAt.toIso8601String();
+  String get occurredAtIso => occurredAt.toUtc().toIso8601String();
 }

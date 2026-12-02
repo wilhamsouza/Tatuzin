@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import '../../../app/core/app_context/app_operational_context.dart';
 import '../../../app/core/app_context/record_identity.dart';
 import '../../../app/core/database/app_database.dart';
@@ -5,6 +7,8 @@ import '../../../app/core/database/table_names.dart';
 import '../../../app/core/errors/app_exceptions.dart';
 import '../../../app/core/sync/sqlite_sync_metadata_repository.dart';
 import '../../../app/core/sync/sqlite_sync_queue_repository.dart';
+import '../../../app/core/sync/sqlite_operational_sync_queue_repository.dart';
+import '../../../app/core/sync/operational_sync_event.dart';
 import '../../../app/core/sync/sync_feature_keys.dart';
 import '../../../app/core/sync/sync_queue_operation.dart';
 import '../../../app/core/sync/sync_status.dart';
@@ -36,6 +40,23 @@ class SqliteFiadoRepository implements FiadoRepository {
   final SqliteSyncMetadataRepository _syncMetadataRepository;
   final SqliteSyncQueueRepository _syncQueueRepository;
 
+  static const _receiptStatus = '''
+    CASE WHEN l.confirmed_by_pull=1 THEN 'accepted'
+      WHEN e.financial_review_decision IS NOT NULL THEN 'reviewed' ELSE e.status END
+  ''';
+  static const _receiptJoin =
+      '''
+    FROM ${TableNames.fiadoLancamentos} l LEFT JOIN ${TableNames.operationalSyncEvents} e
+      ON e.entity='fiadoReceipt' AND e.event_id=l.uuid
+  ''';
+  static const _queueTotals =
+      '''
+    (SELECT COALESCE(SUM(l.valor_centavos),0) $_receiptJoin WHERE l.fiado_id=f.id AND
+      ($_receiptStatus) IN ('pending','failed','pushing')) AS pending_cents,
+    (SELECT COALESCE(SUM(l.valor_centavos),0) $_receiptJoin WHERE l.fiado_id=f.id AND
+      ($_receiptStatus) IN ('rejected','conflict')) AS disputed_cents
+  ''';
+
   @override
   Future<FiadoDetail> fetchDetail(int fiadoId) async {
     final stopwatch = Stopwatch()..start();
@@ -48,7 +69,7 @@ class SqliteFiadoRepository implements FiadoRepository {
     final accountRows = await database.rawQuery(
       '''
       SELECT
-        f.*,
+        f.*, $_queueTotals,
         c.nome AS cliente_nome,
         v.numero_cupom AS numero_cupom
       FROM ${TableNames.fiado} f
@@ -68,11 +89,9 @@ class SqliteFiadoRepository implements FiadoRepository {
     }
 
     AppLogger.info('[FiadoSQLite] fetchDetail entries query started');
-    final entryRows = await database.query(
-      TableNames.fiadoLancamentos,
-      where: 'fiado_id = ?',
-      whereArgs: [fiadoId],
-      orderBy: 'data_lancamento DESC, id DESC',
+    final entryRows = await database.rawQuery(
+      'SELECT l.*, $_receiptStatus AS sync_status $_receiptJoin WHERE l.fiado_id=? ORDER BY ${BusinessTime.sqliteOrderTime('l.data_lancamento')} DESC,l.id DESC',
+      [fiadoId],
     );
     AppLogger.info(
       '[FiadoSQLite] fetchDetail entries query finished: ${entryRows.length} rows | duration_ms=${stopwatch.elapsedMilliseconds}',
@@ -86,6 +105,11 @@ class SqliteFiadoRepository implements FiadoRepository {
 
   @override
   Future<FiadoDetail> registerPayment(FiadoPaymentInput input) async {
+    if (input.amountCents <= 0) {
+      throw const ValidationException(
+        'Informe um valor de pagamento positivo.',
+      );
+    }
     final database = await _appDatabase.database;
 
     await database.transaction((txn) async {
@@ -95,7 +119,8 @@ class SqliteFiadoRepository implements FiadoRepository {
           f.*,
           c.saldo_devedor_centavos AS cliente_saldo_devedor_centavos,
           c.nome AS cliente_nome,
-          v.numero_cupom AS numero_cupom
+          v.numero_cupom AS numero_cupom,
+          v.uuid AS venda_uuid
         FROM ${TableNames.fiado} f
         INNER JOIN ${TableNames.clientes} c ON c.id = f.cliente_id
         INNER JOIN ${TableNames.vendas} v ON v.id = f.venda_id
@@ -132,7 +157,7 @@ class SqliteFiadoRepository implements FiadoRepository {
       }
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final appliedPaymentCents = input.amountCents > openCents
           ? openCents
           : input.amountCents;
@@ -170,6 +195,7 @@ class SqliteFiadoRepository implements FiadoRepository {
         description:
             'Recebimento do fiado ${fiadoRow['numero_cupom']} de ${fiadoRow['cliente_nome']}',
         paymentMethod: input.paymentMethod,
+        enqueueFiadoMovement: false,
       );
 
       await _registerCashEventForSync(
@@ -195,6 +221,39 @@ class SqliteFiadoRepository implements FiadoRepository {
         ),
         'caixa_movimento_id': cashMovement.id,
       });
+
+      // One durable event carries the debt receipt and cash identity together.
+      // It is inserted in the same SQLite transaction as all local effects.
+      final enqueued =
+          await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+            txn,
+            event: OperationalSyncEvent(
+              eventId: paymentUuid,
+              feature: 'pdv',
+              entity: 'fiadoReceipt',
+              operation: 'create',
+              entityLocalId: paymentUuid,
+              occurredAt: now,
+              payload: {
+                'paymentUuid': paymentUuid,
+                'saleUuid': fiadoRow['venda_uuid'],
+                'cashMovementUuid': cashMovement.uuid,
+                'cashSessionUuid': cashMovement.sessionUuid,
+                'amountCents': input.amountCents,
+                'appliedCents': appliedPaymentCents,
+                'creditGeneratedCents': overpaymentCents > 0
+                    ? overpaymentCents
+                    : 0,
+                'overpaymentAuthorized': input.convertOverpaymentToCredit,
+                'paymentMethod': input.paymentMethod.dbValue,
+              },
+            ),
+          );
+      if (!enqueued) {
+        throw const ValidationException(
+          'Nao foi possivel registrar a sincronizacao do recebimento.',
+        );
+      }
 
       await txn.update(
         TableNames.fiado,
@@ -262,7 +321,7 @@ class SqliteFiadoRepository implements FiadoRepository {
     final args = <Object?>[];
     final buffer = StringBuffer('''
       SELECT
-        f.*,
+        f.*, $_queueTotals,
         c.nome AS cliente_nome,
         v.numero_cupom AS numero_cupom
       FROM ${TableNames.fiado} f
@@ -278,9 +337,9 @@ class SqliteFiadoRepository implements FiadoRepository {
 
     if (overdueOnly) {
       buffer.write(
-        " AND f.status IN ('pendente', 'parcial') AND f.vencimento < ?",
+        " AND f.status IN ('pendente', 'parcial') AND substr(f.vencimento, 1, 10) < ?",
       );
-      args.add(DateTime.now().toIso8601String());
+      args.add(BusinessTime.dateOnly(BusinessTime.calendarDay(DateTime.now())));
     }
 
     final trimmedQuery = query.trim();
@@ -314,13 +373,18 @@ class SqliteFiadoRepository implements FiadoRepository {
       clientName: row['cliente_nome'] as String,
       originalCents: row['valor_original_centavos'] as int,
       openCents: row['valor_aberto_centavos'] as int,
-      dueDate: DateTime.parse(row['vencimento'] as String),
+      confirmedOpenCents: row['status'] == 'cancelado'
+          ? null
+          : row['confirmed_open_cents'] as int?,
+      pendingCents: row['pending_cents'] as int,
+      disputedCents: row['disputed_cents'] as int,
+      dueDate: BusinessTime.parseDateOnly(row['vencimento'] as String),
       status: row['status'] as String,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       settledAt: row['quitado_em'] == null
           ? null
-          : DateTime.parse(row['quitado_em'] as String),
+          : BusinessTime.parseInstant(row['quitado_em'] as String),
       receiptNumber: row['numero_cupom'] as String,
     );
   }
@@ -332,9 +396,10 @@ class SqliteFiadoRepository implements FiadoRepository {
       uuid: row['uuid'] as String,
       fiadoId: row['fiado_id'] as int,
       clientId: row['cliente_id'] as int,
+      syncStatus: row['sync_status'] as String?,
       entryType: row['tipo_lancamento'] as String,
       amountCents: row['valor_centavos'] as int,
-      registeredAt: DateTime.parse(row['data_lancamento'] as String),
+      registeredAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
       notes: PaymentMethodNoteCodec.clean(notes),
       cashMovementId: row['caixa_movimento_id'] as int?,
       paymentMethod: PaymentMethodNoteCodec.parse(notes),
@@ -391,13 +456,13 @@ class SqliteFiadoRepository implements FiadoRepository {
       amountCents: row['valor_centavos'] as int,
       paymentMethod: PaymentMethodNoteCodec.parse(notes) ?? PaymentMethod.cash,
       notes: PaymentMethodNoteCodec.clean(notes),
-      createdAt: DateTime.parse(row['data_lancamento'] as String),
-      updatedAt: DateTime.parse(row['data_lancamento'] as String),
+      createdAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
+      updatedAt: BusinessTime.parseInstant(row['data_lancamento'] as String),
       remoteId: row['payment_remote_id'] as String?,
       syncStatus: syncStatusFromStorage(row['payment_sync_status'] as String?),
       lastSyncedAt: row['payment_last_synced_at'] == null
           ? null
-          : DateTime.parse(row['payment_last_synced_at'] as String),
+          : BusinessTime.parseInstant(row['payment_last_synced_at'] as String),
     );
   }
 

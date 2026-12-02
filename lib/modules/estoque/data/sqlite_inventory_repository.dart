@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:async';
 
 import 'package:sqflite/sqflite.dart';
@@ -146,15 +148,34 @@ class SqliteInventoryRepository implements InventoryRepository {
       args.add(movementType.storageValue);
     }
     if (createdFrom != null) {
-      buffer.write(' AND im.created_at >= ?');
-      args.add(createdFrom.toIso8601String());
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('im.created_at', '>=')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(
+          BusinessTime.calendarBoundary(createdFrom),
+        ),
+      );
     }
     if (createdTo != null) {
-      buffer.write(' AND im.created_at <= ?');
-      args.add(createdTo.toIso8601String());
+      final nextDay = DateTime(
+        createdTo.year,
+        createdTo.month,
+        createdTo.day + 1,
+      );
+      buffer.write(
+        ' AND ${BusinessTime.sqliteWallComparison('im.created_at', '<')}',
+      );
+      args.addAll(
+        BusinessTime.sqliteInstantArguments(
+          BusinessTime.calendarBoundary(nextDay),
+        ),
+      );
     }
 
-    buffer.write(' ORDER BY im.created_at DESC, im.id DESC LIMIT ?');
+    buffer.write(
+      ' ORDER BY ${BusinessTime.sqliteOrderTime('im.created_at')} DESC, im.id DESC LIMIT ?',
+    );
     args.add(limit);
 
     final rows = await database.rawQuery(buffer.toString(), args);
@@ -265,7 +286,7 @@ class SqliteInventoryRepository implements InventoryRepository {
       costCents: row['cost_cents'] as int? ?? 0,
       salePriceCents: row['sale_price_cents'] as int? ?? 0,
       isActive: (row['is_active'] as int? ?? 1) == 1,
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -289,8 +310,8 @@ class SqliteInventoryRepository implements InventoryRepository {
       referenceId: row['reference_id'] as int?,
       reason: _cleanNullable(row['reason'] as String?),
       notes: _cleanNullable(row['notes'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 

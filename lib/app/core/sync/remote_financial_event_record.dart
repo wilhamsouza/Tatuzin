@@ -1,3 +1,5 @@
+import 'package:tatuzin/app/core/utils/business_time.dart';
+
 class RemoteFinancialEventRecord {
   const RemoteFinancialEventRecord({
     required this.remoteId,
@@ -35,8 +37,8 @@ class RemoteFinancialEventRecord {
       localUuid: json['localUuid'] as String,
       amountCents: json['amountCents'] as int? ?? 0,
       paymentType: json['paymentType'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
       metadata: json['metadata'] is Map<String, dynamic>
           ? json['metadata'] as Map<String, dynamic>
           : null,

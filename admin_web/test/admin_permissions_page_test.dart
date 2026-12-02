@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -414,7 +415,7 @@ Widget _testApp({
 
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: MaterialApp.router(routerConfig: router),
+    child: MaterialApp.router(theme: AdminTheme.light(), routerConfig: router),
   );
 }
 

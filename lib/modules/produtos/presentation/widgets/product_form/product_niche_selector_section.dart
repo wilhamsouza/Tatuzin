@@ -167,7 +167,7 @@ class _SelectorOptionCard extends StatelessWidget {
         children: [
           DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.88),
+              color: tokens.sectionBackground,
               borderRadius: BorderRadius.circular(layout.radiusMd),
             ),
             child: Padding(

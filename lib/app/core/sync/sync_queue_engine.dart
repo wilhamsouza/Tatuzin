@@ -197,7 +197,7 @@ class SyncQueueEngine {
             'entity=${activeItem.entityType} '
             'operation=${activeItem.operation.storageValue} '
             'error=${syncError.message} '
-            'nextRetryAt=${nextRetryAt?.toIso8601String() ?? 'none'}',
+            'nextRetryAt=${nextRetryAt?.toUtc().toIso8601String() ?? 'none'}',
           );
         }
       }
@@ -217,7 +217,7 @@ class SyncQueueEngine {
       'duration_ms=${finishedAt.difference(startedAt).inMilliseconds}',
     );
     AppLogger.info(
-      '[Sync] last_sync_completed_updated at=${finishedAt.toIso8601String()}',
+      '[Sync] last_sync_completed_updated at=${finishedAt.toUtc().toIso8601String()}',
     );
 
     return SyncBatchResult(

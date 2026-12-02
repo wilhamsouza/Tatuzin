@@ -63,7 +63,7 @@ void main() {
     for (final kpi in [
       'Vendas brutas',
       'Recebido',
-      'Lucro liquido',
+      'Lucro realizado',
       'Fiado aberto',
     ]) {
       expect(find.text(kpi), findsOneWidget);

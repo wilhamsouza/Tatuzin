@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,8 +91,9 @@ void main() {
 Widget _testApp(AdminApiService service) {
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: const MaterialApp(
-      home: Scaffold(body: CompanySessionsPage(companyId: 'company-1')),
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: const Scaffold(body: CompanySessionsPage(companyId: 'company-1')),
     ),
   );
 }
@@ -143,7 +145,9 @@ class _FakeSessionsApiService extends AdminApiService {
         createdAt: DateTime.utc(2026, 5, 31, 10),
         lastSeenAt: DateTime.utc(2026, 5, 31, 11),
         lastRefreshedAt: DateTime.utc(2026, 5, 31, 11, 5),
-        refreshTokenExpiresAt: DateTime.utc(2026, 7),
+        refreshTokenExpiresAt: DateTime.now().toUtc().add(
+          const Duration(days: 30),
+        ),
         revokedAt: null,
         revokedReason: null,
       ),

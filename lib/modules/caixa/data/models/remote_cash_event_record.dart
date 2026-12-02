@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/cash_enums.dart';
 import 'cash_event_sync_payload.dart';
@@ -26,8 +28,8 @@ class RemoteCashEventRecord {
       referenceType: json['referenceType'] as String?,
       referenceId: json['referenceId'] as String?,
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
     );
   }
 

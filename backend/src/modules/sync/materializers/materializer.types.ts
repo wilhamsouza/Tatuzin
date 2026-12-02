@@ -9,6 +9,7 @@ export type SyncMaterializerInput = {
   event: SyncPushEventInput;
   payload: Record<string, unknown>;
   sourceDeviceId?: string;
+  sourceSessionId?: string | null;
 };
 
 export type SyncMaterializerAccepted = {

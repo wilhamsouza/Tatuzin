@@ -1,5 +1,6 @@
 import { SyncConflictStatus, type Prisma } from '@prisma/client';
 
+import { asRecord } from './materializers/payload-utils';
 import { prisma } from '../../database/prisma';
 import { AppError } from '../../shared/http/app-error';
 import type { AppContext } from '../app/app-context.types';
@@ -40,6 +41,7 @@ export class SyncConflictService {
       where: {
         companyId: context.company.id,
         status: query.status,
+        OR: [{entity: {not: 'fiadoReceipt'}}, {userId: context.user.id, deviceId: context.device.id}],
       },
       orderBy: {
         createdAt: 'desc',
@@ -67,7 +69,9 @@ export class SyncConflictService {
         message: conflict.message,
         status: conflict.status,
         payload: conflict.payload,
-        resolution: conflict.resolution,
+        resolution: conflict.entity === 'fiadoReceipt' && conflict.resolution !== null
+          ? {version: asRecord(conflict.resolution).version ?? null, decision: asRecord(conflict.resolution).decision ?? null}
+          : conflict.resolution,
         createdAt: conflict.createdAt.toISOString(),
         resolvedAt: conflict.resolvedAt?.toISOString() ?? null,
         event: {
@@ -100,6 +104,10 @@ export class SyncConflictService {
         404,
         'SYNC_CONFLICT_NOT_FOUND',
       );
+    }
+
+    if (conflict.entity === 'fiadoReceipt') {
+      throw new AppError('Resolve o recebimento pela conciliação financeira.', 409, 'FINANCIAL_REVIEW_REQUIRED');
     }
 
     if (conflict.status !== SyncConflictStatus.OPEN) {

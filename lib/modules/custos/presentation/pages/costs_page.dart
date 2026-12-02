@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -1125,7 +1127,8 @@ class _CostFormSheetState extends ConsumerState<_CostFormSheet> {
     );
     _notesController = TextEditingController(text: initial?.notes ?? '');
     _selectedType = initial?.type ?? widget.defaultType;
-    _referenceDate = initial?.referenceDate ?? DateTime.now();
+    _referenceDate =
+        initial?.referenceDate ?? BusinessTime.calendarDay(DateTime.now());
     _isRecurring = initial?.isRecurring ?? false;
   }
 
@@ -1293,7 +1296,7 @@ class _MarkCostPaidSheetState extends ConsumerState<_MarkCostPaidSheet> {
   void initState() {
     super.initState();
     _notesController = TextEditingController();
-    _paidAt = DateTime.now();
+    _paidAt = BusinessTime.calendarDay(DateTime.now());
   }
 
   @override
@@ -1395,13 +1398,26 @@ class _MarkCostPaidSheetState extends ConsumerState<_MarkCostPaidSheet> {
   }
 
   Future<void> _submit() async {
+    final now = BusinessTime.inZone(DateTime.now());
+    final paymentInstant = BusinessTime.wallInstant(
+      DateTime.utc(
+        _paidAt.year,
+        _paidAt.month,
+        _paidAt.day,
+        now.hour,
+        now.minute,
+        now.second,
+        now.millisecond,
+        now.microsecond,
+      ),
+    );
     try {
       await ref
           .read(costActionControllerProvider.notifier)
           .markPaid(
             MarkCostPaidInput(
               costId: widget.cost.id,
-              paidAt: _paidAt,
+              paidAt: paymentInstant,
               paymentMethod: _paymentMethod,
               registerInCash: _registerInCash,
               notes: _notesController.text,
@@ -1620,7 +1636,7 @@ Future<List<CostEntry>> _queryCosts(
   bool overdueOnly = false,
 }) async {
   final repository = ref.read(costRepositoryProvider);
-  final now = DateTime.now();
+  final now = BusinessTime.calendarDay(DateTime.now());
   final types = typeFilter.costType == null
       ? const [CostType.fixed, CostType.variable]
       : [typeFilter.costType!];
@@ -1966,7 +1982,7 @@ AppStatusBadge _statusBadge(CostEntry cost) {
       icon: Icons.check_circle_rounded,
     );
   }
-  if (cost.isOverdueAt(DateTime.now())) {
+  if (cost.isOverdueAt(BusinessTime.calendarDay(DateTime.now()))) {
     return const AppStatusBadge(
       label: 'Vencido',
       tone: AppStatusTone.danger,

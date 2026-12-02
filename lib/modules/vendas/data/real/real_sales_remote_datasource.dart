@@ -55,7 +55,7 @@ class RealSalesRemoteDatasource implements SalesRemoteDatasource {
       '/sales/$remoteSaleId/cancel',
       body: <String, dynamic>{
         'localUuid': localUuid,
-        'canceledAt': canceledAt.toIso8601String(),
+        'canceledAt': canceledAt.toUtc().toIso8601String(),
       },
       options: await _authorizedOptions(),
     );

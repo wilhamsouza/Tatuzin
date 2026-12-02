@@ -110,47 +110,30 @@ export class SalesService {
   }
 
   async cancel(companyId: string, saleId: string, input: SaleCancelInput) {
-    const sale = await prisma.sale.findFirst({
-      where: {
-        id: saleId,
-        companyId,
-      },
-      include: {
-        items: {
-          orderBy: { createdAt: 'asc' },
-        },
-      },
+    // The conditional update serializes competing cancellations on the sale row.
+    // A replay returns the timestamp of the first successful cancellation.
+    const canceled = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${companyId} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId, id: saleId,
+        OR: [{fiadoNotes: {some: {companyId}}}, {fiadoPayments: {some: {companyId}}}, {cashSession: {workspaceVersion: 3}},
+          {financialEvents: {some: {companyId, eventType: 'sale_payment'}}}]}});
+      if (managed) {
+        throw new AppError('Venda exige cancelamento conciliado.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
+      await tx.sale.updateMany({
+        where: { companyId, id: saleId, localUuid: input.localUuid, status: { not: 'canceled' } },
+        data: { status: 'canceled', canceledAt: new Date(input.canceledAt) },
+      });
+      const sale = await tx.sale.findFirst({
+        where: { companyId, id: saleId },
+        include: { items: { orderBy: { createdAt: 'asc' } } },
+      });
+      if (!sale) throw new AppError('Venda nao encontrada.', 404, 'SALE_NOT_FOUND');
+      if (sale.localUuid !== input.localUuid) {
+        throw new AppError('O localUuid informado nao corresponde a venda remota.', 409, 'SALE_UUID_MISMATCH');
+      }
+      return sale;
     });
-
-    if (!sale) {
-      throw new AppError('Venda nao encontrada.', 404, 'SALE_NOT_FOUND');
-    }
-
-    if (sale.localUuid !== input.localUuid) {
-      throw new AppError(
-        'O localUuid informado nao corresponde a venda remota.',
-        409,
-        'SALE_UUID_MISMATCH',
-      );
-    }
-
-    if (sale.status === 'canceled') {
-      return this.toSaleDto(sale);
-    }
-
-    const canceled = await prisma.sale.update({
-      where: { id: saleId },
-      data: {
-        status: 'canceled',
-        canceledAt: new Date(input.canceledAt),
-      },
-      include: {
-        items: {
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-    });
-
     return this.toSaleDto(canceled);
   }
 

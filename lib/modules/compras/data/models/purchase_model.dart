@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../../../app/core/sync/sync_status.dart';
 import '../../domain/entities/purchase.dart';
@@ -44,10 +46,10 @@ class PurchaseModel extends Purchase {
           '',
       documentNumber: map['numero_documento'] as String?,
       notes: map['observacao'] as String?,
-      purchasedAt: DateTime.parse(map['data_compra'] as String),
+      purchasedAt: BusinessTime.parseDateOnly(map['data_compra'] as String),
       dueDate: map['data_vencimento'] == null
           ? null
-          : DateTime.parse(map['data_vencimento'] as String),
+          : BusinessTime.parseDateOnly(map['data_vencimento'] as String),
       paymentMethod: map['forma_pagamento'] == null
           ? null
           : PaymentMethodX.fromDb(map['forma_pagamento'] as String),
@@ -59,11 +61,11 @@ class PurchaseModel extends Purchase {
       finalAmountCents: map['valor_final_centavos'] as int,
       paidAmountCents: map['valor_pago_centavos'] as int? ?? 0,
       pendingAmountCents: map['valor_pendente_centavos'] as int? ?? 0,
-      createdAt: DateTime.parse(map['criado_em'] as String),
-      updatedAt: DateTime.parse(map['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(map['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(map['atualizado_em'] as String),
       cancelledAt: map['cancelada_em'] == null
           ? null
-          : DateTime.parse(map['cancelada_em'] as String),
+          : BusinessTime.parseInstant(map['cancelada_em'] as String),
       itemsCount: map['itens_quantidade'] as int? ?? 0,
       remoteId: map['sync_remote_id'] as String?,
       syncStatus: syncStatusFromStorage(map['sync_status'] as String?),
@@ -71,7 +73,7 @@ class PurchaseModel extends Purchase {
       syncIssueType: map['sync_last_error_type'] as String?,
       lastSyncedAt: map['sync_last_synced_at'] == null
           ? null
-          : DateTime.parse(map['sync_last_synced_at'] as String),
+          : BusinessTime.parseInstant(map['sync_last_synced_at'] as String),
     );
   }
 
@@ -82,8 +84,10 @@ class PurchaseModel extends Purchase {
       'fornecedor_id': supplierId,
       'numero_documento': documentNumber,
       'observacao': notes,
-      'data_compra': purchasedAt.toIso8601String(),
-      'data_vencimento': dueDate?.toIso8601String(),
+      'data_compra': BusinessTime.dateOnly(purchasedAt),
+      'data_vencimento': dueDate == null
+          ? null
+          : BusinessTime.dateOnly(dueDate!),
       'forma_pagamento': paymentMethod?.dbValue,
       'status': status.dbValue,
       'subtotal_centavos': subtotalCents,
@@ -93,14 +97,14 @@ class PurchaseModel extends Purchase {
       'valor_final_centavos': finalAmountCents,
       'valor_pago_centavos': paidAmountCents,
       'valor_pendente_centavos': pendingAmountCents,
-      'cancelada_em': cancelledAt?.toIso8601String(),
-      'criado_em': createdAt.toIso8601String(),
-      'atualizado_em': updatedAt.toIso8601String(),
+      'cancelada_em': cancelledAt?.toUtc().toIso8601String(),
+      'criado_em': createdAt.toUtc().toIso8601String(),
+      'atualizado_em': updatedAt.toUtc().toIso8601String(),
       'sync_remote_id': remoteId,
       'sync_status': syncStatus?.storageValue,
       'sync_last_error': syncIssueMessage,
       'sync_last_error_type': syncIssueType,
-      'sync_last_synced_at': lastSyncedAt?.toIso8601String(),
+      'sync_last_synced_at': lastSyncedAt?.toUtc().toIso8601String(),
     };
   }
 

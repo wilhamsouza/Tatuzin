@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import '../../../vendas/domain/entities/sale_enums.dart';
 import 'report_period.dart';
 
@@ -137,7 +138,9 @@ class ReportFilter {
     PaymentMethod? paymentMethod,
     ReportGrouping? grouping,
   }) {
-    final range = period.resolveRange(reference ?? DateTime.now());
+    final range = period.resolveRange(
+      reference ?? BusinessTime.calendarDay(DateTime.now()),
+    );
     return ReportFilter(
       start: range.start,
       endExclusive: range.endExclusive,

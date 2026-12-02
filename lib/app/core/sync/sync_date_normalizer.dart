@@ -1,3 +1,4 @@
+import '../utils/business_time.dart';
 import '../utils/app_logger.dart';
 
 class SyncDateFallback {
@@ -117,11 +118,12 @@ _ParsedSyncDate? _parseSyncDate(Object? value) {
       return _parseEpoch(numericValue);
     }
 
-    final parsedIso = DateTime.tryParse(trimmed);
+    final hasOffset = DateTime.tryParse(trimmed)?.isUtc == true;
+    final parsedIso = BusinessTime.tryParseInstant(trimmed);
     if (parsedIso != null) {
       return _ParsedSyncDate(
         parsedIso,
-        parsedIso.isUtc ? 'iso_utc' : 'iso_without_timezone',
+        hasOffset ? 'iso_utc' : 'iso_without_timezone',
       );
     }
 
@@ -172,7 +174,7 @@ DateTime? _parseBrazilianLocalDate(String value) {
   if (parsed.year != year || parsed.month != month || parsed.day != day) {
     return null;
   }
-  return parsed;
+  return BusinessTime.wallInstant(parsed);
 }
 
 String _rawTypeOf(Object? value) {

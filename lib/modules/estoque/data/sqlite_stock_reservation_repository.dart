@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/database/app_database.dart';
@@ -17,7 +19,7 @@ class SqliteStockReservationRepository implements StockReservationRepository {
     _validateInput(input);
 
     final database = await _appDatabase.database;
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
 
     try {
       return await database.insert(TableNames.estoqueReservas, {
@@ -122,7 +124,7 @@ class SqliteStockReservationRepository implements StockReservationRepository {
     await _releaseActiveByOrderId(
       database,
       orderId: orderId,
-      nowIso: DateTime.now().toIso8601String(),
+      nowIso: DateTime.now().toUtc().toIso8601String(),
     );
   }
 
@@ -149,7 +151,7 @@ class SqliteStockReservationRepository implements StockReservationRepository {
       database,
       orderId: orderId,
       saleId: saleId,
-      nowIso: DateTime.now().toIso8601String(),
+      nowIso: DateTime.now().toUtc().toIso8601String(),
     );
   }
 
@@ -196,7 +198,7 @@ class SqliteStockReservationRepository implements StockReservationRepository {
     required int? saleId,
   }) async {
     final database = await _appDatabase.database;
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     await database.update(
       TableNames.estoqueReservas,
       {
@@ -236,8 +238,8 @@ class SqliteStockReservationRepository implements StockReservationRepository {
       quantityMil: row['quantidade_mil'] as int,
       status: StockReservationStatusX.fromStorage(row['status'] as String),
       saleId: row['venda_id'] as int?,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       releasedAt: _parseDateTime(row['liberado_em']),
       convertedToSaleAt: _parseDateTime(row['convertido_em_venda_em']),
     );
@@ -251,6 +253,6 @@ class SqliteStockReservationRepository implements StockReservationRepository {
     if (raw.isEmpty) {
       return null;
     }
-    return DateTime.parse(raw);
+    return BusinessTime.parseInstant(raw);
   }
 }

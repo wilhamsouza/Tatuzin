@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import '../../domain/entities/purchase_item.dart';
 import '../../domain/entities/purchase_status.dart';
@@ -41,10 +43,10 @@ class RemotePurchaseRecord {
       supplierName: json['supplierName'] as String? ?? '',
       documentNumber: json['documentNumber'] as String?,
       notes: json['notes'] as String?,
-      purchasedAt: DateTime.parse(json['purchasedAt'] as String),
+      purchasedAt: BusinessTime.parseDateOnly(json['purchasedAt'] as String),
       dueDate: json['dueDate'] == null
           ? null
-          : DateTime.parse(json['dueDate'] as String),
+          : BusinessTime.parseDateOnly(json['dueDate'] as String),
       paymentMethod: _parsePaymentMethod(json['paymentMethod'] as String?),
       status: PurchaseStatusX.fromDb(json['status'] as String? ?? 'recebida'),
       subtotalCents: json['subtotalCents'] as int? ?? 0,
@@ -56,9 +58,9 @@ class RemotePurchaseRecord {
       pendingAmountCents: json['pendingAmountCents'] as int? ?? 0,
       canceledAt: json['canceledAt'] == null
           ? null
-          : DateTime.parse(json['canceledAt'] as String),
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+          : BusinessTime.parseInstant(json['canceledAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
       items: itemsJson is List
           ? itemsJson
                 .whereType<Map<String, dynamic>>()
@@ -172,8 +174,8 @@ class RemotePurchaseRecord {
       'supplierId': remoteSupplierId,
       'documentNumber': documentNumber,
       'notes': notes,
-      'purchasedAt': purchasedAt.toIso8601String(),
-      'dueDate': dueDate?.toIso8601String(),
+      'purchasedAt': BusinessTime.dateOnlyOnWire(purchasedAt),
+      'dueDate': dueDate == null ? null : BusinessTime.dateOnlyOnWire(dueDate!),
       'paymentMethod': paymentMethod?.dbValue,
       'status': status.dbValue,
       'subtotalCents': subtotalCents,
@@ -183,7 +185,7 @@ class RemotePurchaseRecord {
       'finalAmountCents': finalAmountCents,
       'paidAmountCents': paidAmountCents,
       'pendingAmountCents': pendingAmountCents,
-      'canceledAt': canceledAt?.toIso8601String(),
+      'canceledAt': canceledAt?.toUtc().toIso8601String(),
       'items': items.map((item) => item.toJson()).toList(),
       'payments': payments.map((payment) => payment.toJson()).toList(),
     };
@@ -307,7 +309,7 @@ class RemotePurchasePaymentRecord {
       paymentMethod: PaymentMethodX.fromDb(
         json['paymentMethod'] as String? ?? 'dinheiro',
       ),
-      paidAt: DateTime.parse(json['paidAt'] as String),
+      paidAt: BusinessTime.parseInstant(json['paidAt'] as String),
       notes: json['notes'] as String?,
     );
   }
@@ -337,7 +339,7 @@ class RemotePurchasePaymentRecord {
       'localUuid': localUuid,
       'amountCents': amountCents,
       'paymentMethod': paymentMethod.dbValue,
-      'paidAt': paidAt.toIso8601String(),
+      'paidAt': paidAt.toUtc().toIso8601String(),
       'notes': notes,
     };
   }

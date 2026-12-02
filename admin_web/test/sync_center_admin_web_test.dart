@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -141,9 +142,10 @@ void main() {
   testWidgets('renderiza nova navegacao', (tester) async {
     _setLargeViewport(tester);
     await tester.pumpWidget(
-      const ProviderScope(
+      ProviderScope(
         child: MaterialApp(
-          home: AdminShellScaffold(
+          theme: AdminTheme.light(),
+          home: const LegacyAdminShellScaffold(
             currentLocation: '/dashboard',
             title: 'Dashboard',
             child: SizedBox.shrink(),
@@ -168,9 +170,10 @@ void main() {
   ) async {
     _setLargeViewport(tester);
     await tester.pumpWidget(
-      const ProviderScope(
+      ProviderScope(
         child: MaterialApp(
-          home: AdminShellScaffold(
+          theme: AdminTheme.light(),
+          home: const LegacyAdminShellScaffold(
             currentLocation: '/companies/company-1/support',
             title: 'Central de suporte da empresa',
             child: SizedBox.shrink(),
@@ -188,8 +191,9 @@ void main() {
   testWidgets('rota invalida exibe erro amigavel', (tester) async {
     _setLargeViewport(tester);
     await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
+      MaterialApp(
+        theme: AdminTheme.light(),
+        home: const Scaffold(
           body: AdminRouteErrorPage(location: '/rota-inexistente'),
         ),
       ),
@@ -203,9 +207,10 @@ void main() {
   testWidgets('menu lateral destaca apenas a secao ativa', (tester) async {
     _setLargeViewport(tester);
     await tester.pumpWidget(
-      const ProviderScope(
+      ProviderScope(
         child: MaterialApp(
-          home: AdminShellScaffold(
+          theme: AdminTheme.light(),
+          home: const LegacyAdminShellScaffold(
             currentLocation: '/companies/company-1/license',
             title: 'Licenca e billing da empresa',
             child: SizedBox.shrink(),
@@ -232,10 +237,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Empresas ativas'), findsOneWidget);
-    expect(find.text('Sync com atencao'), findsOneWidget);
-    expect(find.text('Licencas vencendo'), findsOneWidget);
-    expect(find.text('Dispositivos online'), findsOneWidget);
+    expect(find.text('Empresas ativas nesta seleção'), findsOneWidget);
+    expect(find.text('Empresas com sync desabilitado'), findsOneWidget);
+    expect(find.text('Licenças vencendo nesta seleção'), findsOneWidget);
+    expect(find.text('Empresas com sync habilitado'), findsOneWidget);
     expect(find.text('Empresas com problemas ativos'), findsOneWidget);
     expect(find.text('Abrir empresa'), findsOneWidget);
     expect(find.text('Abrir Sync Center'), findsWidgets);
@@ -1806,7 +1811,10 @@ Widget _adminTestApp({
 }) {
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: MaterialApp(home: Scaffold(body: child)),
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: Scaffold(body: child),
+    ),
   );
 }
 
@@ -1927,7 +1935,7 @@ Widget _adminRouterTestApp({
 
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: MaterialApp.router(routerConfig: router),
+    child: MaterialApp.router(theme: AdminTheme.light(), routerConfig: router),
   );
 }
 

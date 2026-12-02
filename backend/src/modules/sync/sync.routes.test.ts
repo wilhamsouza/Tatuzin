@@ -8,6 +8,7 @@ import jwt from "jsonwebtoken";
 import { createApp } from "../../app";
 import { env } from "../../config/env";
 import { prisma } from "../../database/prisma";
+import { SyncMaterializerService } from "./materializers/sync-materializer.service";
 
 const runId = `sync-real-${Date.now()}`;
 
@@ -151,6 +152,30 @@ describe("operational local-first sync routes", () => {
     assert.equal(cashSessionsCount, 1);
   });
 
+  it("keeps an employee as the sale seller through offline replay and ignores client-supplied sellers", async () => {
+    const fixture = await createFixture();
+    await prisma.employeeProfile.create({ data: {
+      companyId: fixture.companyId, userId: fixture.userId, membershipId: fixture.membershipId,
+      name: "Authenticated seller", email: fixture.email, role: "SELLER", status: "ACTIVE",
+    } });
+    const event = buildEvent("employee-offline-sale", "sale", {
+      entityLocalId: `${runId}-employee-offline-sale`,
+      // The sale date is older than its upload; the original occurrence must survive.
+      payload: { totalCents: 4500, soldAt: "2026-05-20T10:00:00.000Z", sellerUserId: "untrusted-client-seller", employeeId: "untrusted-client-employee" },
+    });
+    event.occurredAt = "2026-05-20T10:00:00.000Z";
+    const first = await push(fixture, [event]);
+    assert.equal(first.status, 202);
+    assert.equal((first.data as { summary: { accepted: number } }).summary.accepted, 1);
+    const second = await push(fixture, [event]);
+    assert.equal((second.data as { summary: { duplicates: number } }).summary.duplicates, 1);
+    const sales = await prisma.sale.findMany({ where: { companyId: fixture.companyId } });
+    assert.equal(sales.length, 1);
+    assert.equal(sales[0]!.sellerUserId, fixture.userId);
+    assert.equal(sales[0]!.soldAt.toISOString(), "2026-05-20T10:00:00.000Z");
+    assert.equal((await prisma.syncEvent.findFirstOrThrow({ where: { companyId: fixture.companyId, eventId: event.eventId } })).userId, fixture.userId);
+  });
+
   it("returns duplicates without processing the same event twice", async () => {
     const fixture = await createFixture();
     const event = buildEvent("sale-duplicate", "sale");
@@ -174,6 +199,61 @@ describe("operational local-first sync routes", () => {
       },
     });
     assert.equal(count, 1);
+  });
+
+  it("retains a conflict when the same unresolved event is resent", async () => {
+    const fixture = await createFixture();
+    const event = buildEvent("missing-sale-retry", "payment", {
+      entityLocalId: `${runId}-missing-payment`,
+      payload: { saleLocalId: `${runId}-missing-sale`, amountCents: 100, paymentMethod: "dinheiro" },
+    });
+    const first = await push(fixture, [event]);
+    assert.equal((first.data as {conflicts: Array<{code:string}>}).conflicts[0]?.code, "SALE_NOT_FOUND");
+    const retry = await push(fixture, [event]);
+    const payload = retry.data as { conflicts: Array<{code:string}>; summary: {duplicates:number} };
+    assert.equal(payload.conflicts[0]?.code, "SALE_NOT_FOUND");
+    assert.equal(payload.summary.duplicates, 0);
+    assert.equal(await prisma.syncConflict.count({where:{companyId:fixture.companyId,code:"SALE_NOT_FOUND"}}),1);
+  });
+
+  it("does not acknowledge a deferred sale as financially materialized", async () => {
+    const fixture = await createFixture();
+    const event = buildEvent("sale-customer-pending", "sale", {
+      entityLocalId: `${runId}-sale-customer-pending`,
+      payload: { totalCents: 1000, customerUuid: `${runId}-unknown-customer` },
+    });
+    for (const response of [await push(fixture, [event]), await push(fixture, [event])]) {
+      const payload = response.data as {summary:{accepted:number;duplicates:number};rejected:Array<{code:string}>};
+      assert.equal(payload.summary.accepted,0);
+      assert.equal(payload.summary.duplicates,0);
+      assert.equal(payload.rejected[0]?.code,"CUSTOMER_DEPENDENCY_PENDING");
+    }
+    assert.equal(await prisma.sale.count({where:{companyId:fixture.companyId}}),0);
+    assert.equal(await prisma.syncEvent.count({where:{companyId:fixture.companyId,eventId:event.eventId,status:"PENDING"}}),1);
+  });
+
+  it("protocol 2 keeps deferred sale pending and materializes it on safe retry", async () => {
+    const fixture = await createFixture();
+    const customerUuid = `${runId}-customer-pending-v2`;
+    const event = buildEvent("sale-deferred-v2", "sale", {
+      entityLocalId: `${runId}-sale-deferred-v2`,
+      payload: { totalCents: 1000, customerUuid },
+    });
+    const send = () => requestJson("POST", "/sync/push", { token: fixture.token, body: { protocolVersion: 2, events: [event] } });
+    const first = await send();
+    const firstBody = first.data as {protocolVersion:number;pending:Array<{code:string}>;summary:{accepted:number;pending:number}};
+    assert.equal(firstBody.protocolVersion,2);
+    assert.equal(firstBody.summary.accepted,0);
+    assert.equal(firstBody.summary.pending,1);
+    assert.equal(firstBody.pending[0]?.code,"CUSTOMER_DEPENDENCY_PENDING");
+    assert.equal(await prisma.sale.count({where:{companyId:fixture.companyId}}),0);
+    await prisma.customer.create({data:{companyId:fixture.companyId,localUuid:customerUuid,name:"Customer after sync"}});
+    const retries=await Promise.all([send(),send()]);
+    const outcomes=retries.map(response=>response.data as {summary:{accepted:number;duplicates:number;pending:number}});
+    assert.equal(outcomes.reduce((sum,item)=>sum+item.summary.accepted,0),1);
+    assert.equal(outcomes.reduce((sum,item)=>sum+item.summary.duplicates,0),1);
+    assert.equal(await prisma.sale.count({where:{companyId:fixture.companyId}}),1);
+    assert.equal((await prisma.syncEvent.findFirstOrThrow({where:{companyId:fixture.companyId,eventId:event.eventId}})).status,"ACCEPTED");
   });
 
   it("rejects server-first entities sent to sync push", async () => {
@@ -255,6 +335,17 @@ describe("operational local-first sync routes", () => {
       where: { companyId: fixture.companyId },
     });
     assert.equal(conflict?.status, "OPEN");
+  });
+
+  it("rejects a reused event ID when its financial payload changes", async () => {
+    const fixture = await createFixture();
+    const event = buildEvent("sale-reused-id", "sale", { entityLocalId: `${runId}-sale-reused`, payload: { status: "finalized", totalCents: 1000 } });
+    const first = await push(fixture, [event]);
+    assert.equal((first.data as {summary: {accepted: number}}).summary.accepted, 1);
+    const altered = { ...event, payload: { ...event.payload, totalCents: 9999 } };
+    const retry = await push(fixture, [altered]);
+    assert.equal((retry.data as {rejected: Array<{code: string}>}).rejected[0]?.code, "SYNC_EVENT_ID_REUSED");
+    assert.equal((await prisma.sale.findFirstOrThrow({where:{companyId:fixture.companyId}})).totalAmountCents, 1000);
   });
 
   it("materializes cashSession/create without duplicating the domain record", async () => {
@@ -1914,6 +2005,22 @@ describe("operational local-first sync routes", () => {
     assert.equal(updatedProduct.stockMil, 9000);
   });
 
+  it("rejects a payment above the sale without creating a database incident", async () => {
+    const fixture = await createFixture();
+    const saleLocalId = `${runId}-payment-invalid-sale`;
+    await push(fixture, [buildEvent("payment-invalid-sale", "sale", {
+      entityLocalId: saleLocalId, payload: { status: "finalized", totalCents: 1000 },
+    })]);
+    const response = await push(fixture, [buildEvent("payment-invalid-value", "payment", {
+      entityLocalId: `${runId}-payment-invalid-value`,
+      payload: { saleLocalId, amountCents: 3_000_000_000, paymentMethod: "dinheiro" },
+    })]);
+    const result = response.data as { rejected: Array<{code: string}> };
+    assert.equal(result.rejected[0]?.code, "PAYMENT_AMOUNT_EXCEEDS_SALE");
+    assert.equal(await prisma.financialEvent.count({ where: { companyId: fixture.companyId, eventType: "sale_payment" } }), 0);
+    assert.equal(await prisma.syncIncident.count({ where: { companyId: fixture.companyId, code: "SYNC_MATERIALIZATION_FAILED" } }), 0);
+  });
+
   it("creates SyncIncident when materialization fails unexpectedly", async () => {
     const fixture = await createFixture();
     const saleLocalId = `${runId}-payment-overflow-sale`;
@@ -1924,15 +2031,11 @@ describe("operational local-first sync routes", () => {
       }),
     ]);
 
-    const response = await push(fixture, [
-      buildEvent("payment-overflow-failure", "payment", {
-        entityLocalId: `${runId}-payment-overflow`,
-        payload: {
-          saleLocalId,
-          amountCents: 3_000_000_000,
-        },
-      }),
-    ]);
+    const failureEvent = buildEvent("payment-overflow-failure", "payment", {
+      entityLocalId: `${runId}-payment-overflow`,
+      payload: { saleLocalId, amountCents: 1000, paymentMethod: "dinheiro" },
+    });
+    const response = await withDatabaseFailure("payment-overflow-failure", () => push(fixture, [failureEvent]));
 
     const rejected = (
       response.data as {
@@ -1958,6 +2061,33 @@ describe("operational local-first sync routes", () => {
     ]);
     assert.notEqual(failedEvent, null);
     assert.notEqual(incident, null);
+    const retry = await push(fixture, [failureEvent]);
+    const retried = retry.data as { summary: { accepted: number; duplicates: number } };
+    assert.equal(retried.summary.accepted, 1);
+    assert.equal(retried.summary.duplicates, 0);
+    assert.equal(await prisma.financialEvent.count({where:{companyId:fixture.companyId,eventType:"sale_payment"}}), 1);
+    const replay = await push(fixture, [failureEvent]);
+    assert.equal((replay.data as {summary:{duplicates:number}}).summary.duplicates,1);
+    assert.equal(await prisma.syncIncident.count({where:{companyId:fixture.companyId,code:"SYNC_MATERIALIZATION_FAILED"}}),1);
+  });
+
+  it("concurrent retries during a database failure keep one failed event and incident", async () => {
+    const fixture = await createFixture();
+    const event = buildEvent("concurrent-db-failure", "sale", {
+      entityLocalId: `${runId}-concurrent-db-failure`,
+      payload: { status: "finalized", totalCents: 1000 },
+    });
+    const responses = await withDatabaseFailure(event.eventId, () =>
+      Promise.all([push(fixture, [event]), push(fixture, [event])]));
+    for (const response of responses) {
+      assert.equal(response.status, 202);
+      const result = response.data as { rejected: Array<{ code: string }>; summary: { duplicates: number } };
+      assert.equal(result.rejected[0]?.code, "SYNC_MATERIALIZATION_FAILED");
+      assert.equal(result.summary.duplicates, 0);
+    }
+    assert.equal(await prisma.syncEvent.count({ where: { companyId: fixture.companyId, eventId: event.eventId, status: "FAILED" } }), 1);
+    assert.equal(await prisma.syncIncident.count({ where: { companyId: fixture.companyId, code: "SYNC_MATERIALIZATION_FAILED" } }), 1);
+    assert.equal(await prisma.sale.count({ where: { companyId: fixture.companyId } }), 0);
   });
 
   it("materializes operationalOrder/create", async () => {
@@ -2378,9 +2508,14 @@ describe("operational local-first sync routes", () => {
         .summary.conflicts,
       0,
     );
+    // Protocol 1 has no pending bucket: an unmaterialized event is rejected
+    // for review rather than incorrectly acknowledged as complete.
     assert.equal(
-      (response.data as { summary: { conflicts: number; accepted: number } })
-        .summary.accepted,
+      (response.data as { summary: { accepted: number; rejected: number } }).summary.accepted,
+      0,
+    );
+    assert.equal(
+      (response.data as { summary: { rejected: number } }).summary.rejected,
       1,
     );
 
@@ -3047,14 +3182,11 @@ describe("operational local-first sync routes", () => {
         },
       }),
     ]);
-    await push(fixture, [
+    await withDatabaseFailure("status-payment-failure", () => push(fixture, [
       buildEvent("status-payment-failure", "payment", {
-        payload: {
-          saleLocalId: `${runId}-status-sale`,
-          amountCents: 3_000_000_000,
-        },
+        payload: { saleLocalId: `${runId}-status-sale`, amountCents: 1000, paymentMethod: "dinheiro" },
       }),
-    ]);
+    ]));
 
     const response = await requestJson("GET", "/sync/status", {
       token: fixture.token,
@@ -3754,4 +3886,16 @@ async function cleanupFixtures() {
       },
     },
   });
+}
+
+// Inject a real PostgreSQL error inside only the selected test transaction.
+async function withDatabaseFailure<T>(eventId: string, run: () => Promise<T>): Promise<T> {
+  const original = SyncMaterializerService.prototype.materialize;
+  SyncMaterializerService.prototype.materialize = async function (input) {
+    if (input.event.eventId === eventId) {
+      await input.tx.$queryRaw`SELECT 1 / 0`;
+    }
+    return original.call(this, input);
+  };
+  try { return await run(); } finally { SyncMaterializerService.prototype.materialize = original; }
 }

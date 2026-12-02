@@ -103,6 +103,34 @@ describe("admin permissions HTTP integration", { skip: skipReason }, () => {
     );
   });
 
+  it("nega e audita ações fora da empresa concedida", async () => {
+    const fixture = await createFixture();
+    const other = await prisma.company.create({data: {
+      name: "Other integration company", legalName: "Other integration company",
+      slug: `${runId}-other-${Date.now()}`,
+    }});
+    await prisma.adminUserPermission.create({data: {
+      actorUserId: fixture.target.id, permissionKey: "support.session.revoke",
+      scope: "company", scopeId: fixture.companyId, isActive: true,
+    }});
+    const body = {actionType: "revoke_session", targetType: "session", targetId: "session-1",
+      reason: "Revisao de acesso solicitada", dryRun: true};
+    const allowed = await requestJson("POST", "/admin/support-actions/dry-run", {
+      token: fixture.target.token, body: {...body, companyId: fixture.companyId},
+    });
+    assert.equal(allowed.status, 200);
+    const denied = await requestJson("POST", "/admin/support-actions/dry-run", {
+      token: fixture.target.token, body: {...body, companyId: other.id},
+    });
+    assert.equal(denied.status, 403);
+    assert.equal((denied.data as {code?: string}).code, "OPERATIONAL_ACTION_MISSING_PERMISSION");
+    const audits = await prisma.adminAuditLog.findMany({where: {
+      actorUserId: fixture.target.id, targetCompanyId: other.id,
+      action: "support.revoke_session.dry_run.denied",
+    }});
+    assert.equal(audits.length, 1);
+  });
+
   it("valida list/grant/revoke, auditoria e support-actions dry-run por HTTP", async () => {
     const fixture = await createFixture();
 

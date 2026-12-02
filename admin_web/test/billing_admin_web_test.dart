@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -816,7 +817,10 @@ Widget _adminTestApp({
 }) {
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: MaterialApp(home: Scaffold(body: child)),
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: Scaffold(body: child),
+    ),
   );
 }
 
@@ -853,6 +857,7 @@ Widget _adminRouterTestApp({
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
     child: MaterialApp.router(
+      theme: AdminTheme.light(),
       routerConfig: router,
       builder: (context, child) => Scaffold(body: child ?? const SizedBox()),
     ),

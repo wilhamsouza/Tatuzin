@@ -1,3 +1,4 @@
+import { businessDateBoundary } from "../../shared/business-time";
 import { MembershipRole, SyncEventStatus } from "@prisma/client";
 
 import { prisma } from "../../database/prisma";
@@ -309,6 +310,7 @@ export class EmployeeCommissionService {
       },
       select: {
         id: true,
+        sellerUserId: true,
         receiptNumber: true,
         status: true,
         totalAmountCents: true,
@@ -739,8 +741,8 @@ export class EmployeeCommissionService {
 
   private toDateRange(query: EmployeeActivityQueryInput) {
     return {
-      start: new Date(`${query.from}T00:00:00.000Z`),
-      end: new Date(`${query.to}T23:59:59.999Z`),
+      start: businessDateBoundary(query.from),
+      end: new Date(businessDateBoundary(query.to, 1).getTime() - 1),
     };
   }
 

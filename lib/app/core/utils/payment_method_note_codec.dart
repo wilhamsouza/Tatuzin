@@ -2,16 +2,18 @@ import '../../../modules/vendas/domain/entities/sale_enums.dart';
 
 abstract final class PaymentMethodNoteCodec {
   static final RegExp _tagPattern = RegExp(r'^\[pm:([a-z_]+)\]\s*');
+  static final RegExp _leadingTags = RegExp(r'^(?:\[pm:[a-z_]+\]\s*)+');
 
   static String withPaymentMethod(
     String message, {
     PaymentMethod? paymentMethod,
   }) {
-    final trimmed = message.trim();
-    if (paymentMethod == null) {
+    final trimmed = clean(message) ?? '';
+    final method = paymentMethod ?? parse(message);
+    if (method == null) {
       return trimmed;
     }
-    return '[pm:${paymentMethod.dbValue}] $trimmed';
+    return '[pm:${method.dbValue}] $trimmed';
   }
 
   static PaymentMethod? parse(String? raw) {
@@ -19,12 +21,10 @@ abstract final class PaymentMethodNoteCodec {
       return null;
     }
 
-    final match = _tagPattern.firstMatch(raw);
-    if (match == null) {
-      return null;
-    }
-
-    return PaymentMethodX.fromDb(match.group(1)!);
+    final encoded = _tagPattern.firstMatch(raw.trimLeft())?.group(1);
+    return PaymentMethod.values
+        .where((method) => method.dbValue == encoded)
+        .firstOrNull;
   }
 
   static String? clean(String? raw) {
@@ -32,7 +32,7 @@ abstract final class PaymentMethodNoteCodec {
       return null;
     }
 
-    final cleaned = raw.replaceFirst(_tagPattern, '').trim();
+    final cleaned = raw.trimLeft().replaceFirst(_leadingTags, '').trim();
     return cleaned.isEmpty ? null : cleaned;
   }
 }

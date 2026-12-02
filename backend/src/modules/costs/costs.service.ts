@@ -1,6 +1,10 @@
+import type { AppContext } from '../app/app-context.types';
+import { invalidateCashWorkspaceClosure, lockCashWorkspaceSession } from '../cash/cash-workspace.service';
+import { hasEmployeePermission } from '../employees/employee-permissions';
 import type { Cost, Prisma } from '@prisma/client';
 
 import { prisma } from '../../database/prisma';
+import { businessCalendarDay, businessDayBoundary } from '../../shared/business-time';
 import { AppError } from '../../shared/http/app-error';
 import { toPaginationParams } from '../../shared/http/pagination';
 import type {
@@ -35,7 +39,9 @@ export class CostsService {
 
   async summaryForCompany(companyId: string, query: CostSummaryQueryInput) {
     const { start, end } = this.resolveRange(query);
-    const today = this.startOfDay(new Date());
+    const instantStart = businessDayBoundary(start);
+    const instantEnd = businessDayBoundary(end);
+    const today = businessCalendarDay(new Date());
 
     const costs = await prisma.cost.findMany({
       where: {
@@ -49,8 +55,8 @@ export class CostsService {
           },
           {
             paidAt: {
-              gte: start,
-              lt: end,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
         ],
@@ -78,8 +84,8 @@ export class CostsService {
         if (
           cost.status === 'paid' &&
           cost.paidAt != null &&
-          cost.paidAt >= start &&
-          cost.paidAt < end
+          cost.paidAt >= instantStart &&
+          cost.paidAt < instantEnd
         ) {
           if (cost.type === 'fixed') {
             summary.paidFixedThisMonthCents += cost.amountCents;
@@ -131,103 +137,136 @@ export class CostsService {
   }
 
   async update(companyId: string, id: string, input: CostUpdateInput) {
-    const existing = await this.findOwned(companyId, id);
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Cost" WHERE id = ${id} AND "companyId" = ${companyId} FOR UPDATE`;
+      const existing = await this.findOwned(companyId, id, tx);
 
-    if (existing.status === 'canceled') {
-      throw new AppError(
-        'Custos cancelados nao podem ser editados.',
-        409,
-        'COST_CANCELED',
-      );
-    }
-    if (existing.status === 'paid') {
-      throw new AppError(
-        'Custos pagos nao podem ser editados nesta etapa.',
-        409,
-        'COST_PAID_EDIT_BLOCKED',
-      );
-    }
+      if (existing.status === 'canceled') {
+        throw new AppError(
+          'Custos cancelados nao podem ser editados.',
+          409,
+          'COST_CANCELED',
+        );
+      }
+      if (existing.status === 'paid') {
+        throw new AppError(
+          'Custos pagos nao podem ser editados nesta etapa.',
+          409,
+          'COST_PAID_EDIT_BLOCKED',
+        );
+      }
 
-    const data: Prisma.CostUpdateInput = {
-      ...(input.description === undefined
-        ? {}
-        : { description: input.description }),
-      ...(input.type === undefined ? {} : { type: input.type }),
-      ...(input.category === undefined ? {} : { category: input.category }),
-      ...(input.amountCents === undefined
-        ? {}
-        : { amountCents: input.amountCents }),
-      ...(input.referenceDate === undefined
-        ? {}
-        : { referenceDate: input.referenceDate }),
-      ...(input.notes === undefined ? {} : { notes: input.notes }),
-      ...(input.isRecurring === undefined
-        ? {}
-        : { isRecurring: input.isRecurring }),
-    };
+      const data: Prisma.CostUpdateInput = {
+        ...(input.description === undefined
+          ? {}
+          : { description: input.description }),
+        ...(input.type === undefined ? {} : { type: input.type }),
+        ...(input.category === undefined ? {} : { category: input.category }),
+        ...(input.amountCents === undefined
+          ? {}
+          : { amountCents: input.amountCents }),
+        ...(input.referenceDate === undefined
+          ? {}
+          : { referenceDate: input.referenceDate }),
+        ...(input.notes === undefined ? {} : { notes: input.notes }),
+        ...(input.isRecurring === undefined
+          ? {}
+          : { isRecurring: input.isRecurring }),
+      };
 
-    const cost = await prisma.cost.update({
-      where: { id: existing.id },
-      data,
+      const cost = await tx.cost.update({
+        where: { id: existing.id },
+        data,
+      });
+
+      return this.toDto(cost);
     });
-
-    return this.toDto(cost);
   }
 
   async cancel(companyId: string, id: string, input: CostCancelInput) {
-    const existing = await this.findOwned(companyId, id);
-    if (existing.status === 'paid') {
-      throw new AppError(
-        'Custos pagos nao podem ser cancelados nesta etapa.',
-        409,
-        'COST_PAID_CANCEL_BLOCKED',
-      );
-    }
-    if (existing.status === 'canceled') {
-      return this.toDto(existing);
-    }
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Cost" WHERE id = ${id} AND "companyId" = ${companyId} FOR UPDATE`;
+      const existing = await this.findOwned(companyId, id, tx);
+      if (existing.status === 'paid') {
+        throw new AppError(
+          'Custos pagos nao podem ser cancelados nesta etapa.',
+          409,
+          'COST_PAID_CANCEL_BLOCKED',
+        );
+      }
+      if (existing.status === 'canceled') {
+        return this.toDto(existing);
+      }
 
-    const canceledAt = input.canceledAt ?? new Date();
-    const cost = await prisma.cost.update({
-      where: { id: existing.id },
-      data: {
-        status: 'canceled',
-        canceledAt,
-        notes: this.mergeNotes(existing.notes, input.notes),
-      },
+      const canceledAt = input.canceledAt ?? new Date();
+      const cost = await tx.cost.update({
+        where: { id: existing.id },
+        data: {
+          status: 'canceled',
+          canceledAt,
+          notes: this.mergeNotes(existing.notes, input.notes),
+        },
+      });
+
+      return this.toDto(cost);
     });
-
-    return this.toDto(cost);
   }
 
-  async pay(companyId: string, id: string, input: CostPayInput) {
-    const existing = await this.findOwned(companyId, id);
-    if (existing.status === 'canceled') {
-      throw new AppError(
-        'Custos cancelados nao podem ser pagos.',
-        409,
-        'COST_CANCELED_PAY_BLOCKED',
-      );
+  async pay(context: AppContext, id: string, input: CostPayInput) {
+    const companyId = context.company.id;
+    if (input.registerInCash && !hasEmployeePermission(context.membership.permissions, 'cash.withdraw')) {
+      throw new AppError('Sem permissão para registrar o pagamento no caixa.', 403, 'COST_CASH_FORBIDDEN');
     }
-    if (existing.status === 'paid') {
-      return this.toDto(existing);
-    }
+    return prisma.$transaction(async tx => {
+      const openRegister = input.registerInCash ? await tx.cashSession.findFirst({
+        where: {companyId, userId: context.user.id, workspaceVersion: 3, status: 'open'},
+      }) : null;
+      const session = openRegister && await lockCashWorkspaceSession(tx, openRegister.id, companyId);
+      await tx.$queryRaw`SELECT id FROM "Cost" WHERE id = ${id} AND "companyId" = ${companyId} FOR UPDATE`;
+      const existing = await tx.cost.findFirst({where: {id, companyId}});
+      if (!existing) throw new AppError('Custo nao encontrado.', 404, 'COST_NOT_FOUND');
+      if (existing.status === 'canceled') {
+        throw new AppError('Custos cancelados nao podem ser pagos.', 409, 'COST_CANCELED_PAY_BLOCKED');
+      }
+      const movementUuid = `cost-payment:${existing.id}`;
+      if (existing.status === 'paid') {
+        if (input.registerInCash) {
+          const proof = await tx.cashEvent.findUnique({where: {companyId_localUuid: {companyId, localUuid: movementUuid}},
+            include: {cashSession: {select: {userId: true}}}});
+          if (!proof || proof.cashSession?.userId !== context.user.id ||
+              existing.paymentMethod !== input.paymentMethod || existing.paidAt?.getTime() !== input.paidAt.getTime()) {
+            throw new AppError('Custo já pago com outros dados ou sem vínculo de caixa.', 409, 'COST_PAYMENT_REVIEW_REQUIRED');
+          }
+        }
+        return this.toDto(existing);
+      }
 
-    const cost = await prisma.cost.update({
-      where: { id: existing.id },
-      data: {
-        status: 'paid',
-        paidAt: input.paidAt,
-        paymentMethod: input.paymentMethod,
-        notes: this.mergeNotes(existing.notes, input.notes),
-      },
+      if (input.registerInCash) {
+        const participant = session && await tx.cashWorkspaceParticipant.findUnique({
+          where: {sessionId_deviceId: {sessionId: session.id, deviceId: context.device.id}},
+        });
+        if (!session || session.status !== 'open' || participant?.userId !== context.user.id ||
+            participant.companyId !== companyId || !session.openedAt || input.paidAt < session.openedAt ||
+            input.paidAt.getTime() > Date.now()) {
+          throw new AppError('Use o caixa ativo deste funcionário e a data real do pagamento.', 409, 'COST_CASH_SESSION_REQUIRED');
+        }
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${companyId + ':custo:' + existing.id}, 0))::text`;
+        await tx.cashEvent.create({data: {companyId, cashSessionId: session.id, localUuid: movementUuid,
+          eventType: 'sangria', amountCents: -existing.amountCents,
+          paymentMethod: input.paymentMethod === 'cash' ? 'dinheiro'
+            : input.paymentMethod === 'card' ? 'cartao' : input.paymentMethod,
+          referenceType: 'custo', referenceId: existing.id, createdAt: input.paidAt}});
+        await invalidateCashWorkspaceClosure(tx, session);
+      }
+
+      const cost = await tx.cost.update({where: {id}, data: {status: 'paid', paidAt: input.paidAt,
+        paymentMethod: input.paymentMethod, notes: this.mergeNotes(existing.notes, input.notes)}});
+      return this.toDto(cost);
     });
-
-    return this.toDto(cost);
   }
 
-  private async findOwned(companyId: string, id: string) {
-    const cost = await prisma.cost.findFirst({
+  private async findOwned(companyId: string, id: string, db: Prisma.TransactionClient) {
+    const cost = await db.cost.findFirst({
       where: { id, companyId },
     });
     if (!cost) {
@@ -261,7 +300,7 @@ export class CostsService {
       where.status = 'pending';
       where.referenceDate = {
         ...((where.referenceDate as Prisma.DateTimeFilter | undefined) ?? {}),
-        lt: this.startOfDay(new Date()),
+        lt: businessCalendarDay(new Date()),
       };
     }
 
@@ -269,7 +308,7 @@ export class CostsService {
   }
 
   private resolveRange(query: CostSummaryQueryInput) {
-    const now = new Date();
+    const now = businessCalendarDay(new Date());
     const start =
       query.startDate == null
         ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
@@ -279,12 +318,6 @@ export class CostsService {
         ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
         : new Date(query.endDate);
     return { start, end };
-  }
-
-  private startOfDay(date: Date) {
-    return new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-    );
   }
 
   private mergeNotes(current: string | null, next: string | null) {

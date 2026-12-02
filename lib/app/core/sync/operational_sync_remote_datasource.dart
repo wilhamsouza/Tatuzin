@@ -46,8 +46,12 @@ class OperationalSyncPushResponse {
     required this.duplicates,
     required this.rejected,
     required this.conflicts,
+    this.protocolVersion = 1,
+    this.pending = const [],
   });
 
+  final int protocolVersion;
+  final List<OperationalSyncPushItemResult> pending;
   final String currentServerVersion;
   final List<OperationalSyncPushItemResult> accepted;
   final List<OperationalSyncPushItemResult> duplicates;
@@ -56,6 +60,8 @@ class OperationalSyncPushResponse {
 
   factory OperationalSyncPushResponse.fromJson(Map<String, dynamic> json) {
     return OperationalSyncPushResponse(
+      protocolVersion: _intValue(json['protocolVersion']) ?? 1,
+      pending: _readResultList(json['pending']),
       currentServerVersion: _stringValue(json['currentServerVersion']) ?? '0',
       accepted: _readResultList(json['accepted']),
       duplicates: _readResultList(json['duplicates']),
@@ -155,6 +161,21 @@ class OperationalSyncPulledEvent {
   final Map<String, dynamic>? projection;
   final String? projectionWarning;
 
+  Map<String, dynamic> toJson() => {
+    'eventId': eventId,
+    'entity': entity,
+    'feature': feature,
+    'operation': operation,
+    'entityLocalId': entityLocalId,
+    'entityServerId': entityServerId,
+    'occurredAt': occurredAt.toUtc().toIso8601String(),
+    'serverVersion': serverVersion,
+    'materializedAt': materializedAt?.toUtc().toIso8601String(),
+    'payload': payload,
+    'projection': projection,
+    'projectionWarning': projectionWarning,
+  };
+
   bool get hasProjection => projection != null;
 
   factory OperationalSyncPulledEvent.fromJson(Map<String, dynamic> json) {
@@ -230,6 +251,7 @@ class OperationalSyncConflict {
     this.entityLocalId,
     this.entityServerId,
     this.eventId,
+    this.financialDecision,
   });
 
   final String id;
@@ -241,9 +263,15 @@ class OperationalSyncConflict {
   final String status;
   final String? eventId;
 
+  final String? financialDecision;
+
   factory OperationalSyncConflict.fromJson(Map<String, dynamic> json) {
     final event = json['event'];
+    final resolution = json['resolution'];
     return OperationalSyncConflict(
+      financialDecision: resolution is Map && resolution['version'] == 1
+          ? _stringValue(resolution['decision'])
+          : null,
       id: _stringValue(json['id']) ?? '',
       entity: _stringValue(json['entity']) ?? 'unknown',
       entityLocalId: _stringValue(json['entityLocalId']),
@@ -309,10 +337,12 @@ class OperationalSyncDiagnosticReport {
         'lastLocalErrorCode': lastLocalErrorCode,
       if (_notBlank(lastLocalErrorEntity))
         'lastLocalErrorEntity': lastLocalErrorEntity,
-      if (lastPushAt != null) 'lastPushAt': lastPushAt!.toIso8601String(),
-      if (lastPullAt != null) 'lastPullAt': lastPullAt!.toIso8601String(),
+      if (lastPushAt != null)
+        'lastPushAt': lastPushAt!.toUtc().toIso8601String(),
+      if (lastPullAt != null)
+        'lastPullAt': lastPullAt!.toUtc().toIso8601String(),
       if (lastSuccessfulSyncAt != null)
-        'lastSuccessfulSyncAt': lastSuccessfulSyncAt!.toIso8601String(),
+        'lastSuccessfulSyncAt': lastSuccessfulSyncAt!.toUtc().toIso8601String(),
       'safeDetails': safeDetails,
     };
   }

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../entitlements/plan_entitlements.dart';
+import '../network/endpoint_config.dart';
 import 'app_session.dart';
 import 'app_user.dart';
 import 'company_context.dart';
@@ -19,55 +20,95 @@ final cachedSessionStorageProvider = Provider<CachedSessionStorage>((ref) {
 });
 
 class SharedPreferencesCachedSessionStorage implements CachedSessionStorage {
-  static const _userIdKey = 'session.cached.user_id';
-  static const _userNameKey = 'session.cached.user_name';
-  static const _userEmailKey = 'session.cached.user_email';
-  static const _userRoleKey = 'session.cached.user_role';
-  static const _userPlatformAdminKey = 'session.cached.user_platform_admin';
-  static const _companyIdKey = 'session.cached.company_id';
-  static const _companyNameKey = 'session.cached.company_name';
-  static const _companyLegalNameKey = 'session.cached.company_legal_name';
-  static const _companyDocumentKey = 'session.cached.company_document';
+  static const _userIdKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.user_id';
+  static const _userNameKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.user_name';
+  static const _userEmailKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.user_email';
+  static const _userRoleKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.user_role';
+  static const _userPlatformAdminKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.user_platform_admin';
+  static const _companyIdKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_id';
+  static const _companyNameKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_name';
+  static const _companyLegalNameKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_legal_name';
+  static const _companyDocumentKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_document';
+  static const _experienceRefreshKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_experience_refresh';
+  static const _onboardingEnabledKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_onboarding_enabled';
+  static const _experienceProfileKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company_experience_profile';
   static const _receiptDisplayNameKey =
-      'session.cached.company.receipt_display_name';
-  static const _receiptDocumentKey = 'session.cached.company.receipt_document';
-  static const _receiptPhoneKey = 'session.cached.company.receipt_phone';
-  static const _receiptAddressKey = 'session.cached.company.receipt_address';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.receipt_display_name';
+  static const _receiptDocumentKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.receipt_document';
+  static const _receiptPhoneKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.receipt_phone';
+  static const _receiptAddressKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.receipt_address';
   static const _receiptFooterMessageKey =
-      'session.cached.company.receipt_footer_message';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.receipt_footer_message';
   static const _showDocumentOnReceiptKey =
-      'session.cached.company.show_document_on_receipt';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.show_document_on_receipt';
   static const _showPhoneOnReceiptKey =
-      'session.cached.company.show_phone_on_receipt';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.show_phone_on_receipt';
   static const _showAddressOnReceiptKey =
-      'session.cached.company.show_address_on_receipt';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.show_address_on_receipt';
   static const _showFooterMessageOnReceiptKey =
-      'session.cached.company.show_footer_message_on_receipt';
-  static const _licensePlanKey = 'session.cached.license_plan';
-  static const _licenseStatusKey = 'session.cached.license_status';
-  static const _licenseStartsAtKey = 'session.cached.license_starts_at';
-  static const _licenseExpiresAtKey = 'session.cached.license_expires_at';
-  static const _maxDevicesKey = 'session.cached.max_devices';
-  static const _syncEnabledKey = 'session.cached.sync_enabled';
-  static const _clientInstanceIdKey = 'session.cached.client_instance_id';
-  static const _membershipRoleKey = 'session.cached.membership.role';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.show_footer_message_on_receipt';
+  static const _licensePlanKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.license_plan';
+  static const _licenseStatusKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.license_status';
+  static const _licenseStartsAtKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.license_starts_at';
+  static const _licenseExpiresAtKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.license_expires_at';
+  static const _maxDevicesKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.max_devices';
+  static const _syncEnabledKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.sync_enabled';
+  static const _cashBlindClosureKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.cash_blind_closure';
+  static const _cashPolicyRevisionKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.company.cash_policy_revision';
+  static const _clientInstanceIdKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.client_instance_id';
+  static const _membershipRoleKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.membership.role';
   static const _membershipPermissionsKey =
-      'session.cached.membership.permissions';
-  static const _employeeIdKey = 'session.cached.employee.id';
-  static const _employeeRoleKey = 'session.cached.employee.role';
-  static const _employeeStatusKey = 'session.cached.employee.status';
-  static const _employeePermissionsKey = 'session.cached.employee.permissions';
-  static const _entitlementsPlanKey = 'session.cached.entitlements.plan';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.membership.permissions';
+  static const _employeeIdKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.employee.id';
+  static const _employeeRoleKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.employee.role';
+  static const _employeeStatusKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.employee.status';
+  static const _employeePermissionsKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.employee.permissions';
+  static const _entitlementsPlanKey =
+      '${EndpointConfig.pilotSessionPrefix}session.cached.entitlements.plan';
   static const _entitlementsFeaturesKey =
-      'session.cached.entitlements.features';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.entitlements.features';
   static const _entitlementsMaxDevicesKey =
-      'session.cached.entitlements.max_devices';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.entitlements.max_devices';
   static const _entitlementsMaxEmployeesKey =
-      'session.cached.entitlements.max_employees';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.entitlements.max_employees';
   static const _entitlementsReportPeriodsKey =
-      'session.cached.entitlements.report_periods';
+      '${EndpointConfig.pilotSessionPrefix}session.cached.entitlements.report_periods';
 
   static const _allKeys = <String>[
+    _experienceRefreshKey,
+    _onboardingEnabledKey,
+    _experienceProfileKey,
+    _cashBlindClosureKey,
+    _cashPolicyRevisionKey,
     _userIdKey,
     _userNameKey,
     _userEmailKey,
@@ -139,6 +180,12 @@ class SharedPreferencesCachedSessionStorage implements CachedSessionStorage {
         isPlatformAdmin: preferences.getBool(_userPlatformAdminKey) ?? false,
       ),
       company: CompanyContext(
+        experienceRefreshEnabled:
+            preferences.getBool(_experienceRefreshKey) ?? false,
+        onboardingEnabled: preferences.getBool(_onboardingEnabledKey) ?? false,
+        experienceProfile: CompanyExperienceProfile.fromValue(
+          preferences.getString(_experienceProfileKey),
+        ),
         localId: null,
         remoteId: companyId,
         displayName: companyName,
@@ -151,6 +198,9 @@ class SharedPreferencesCachedSessionStorage implements CachedSessionStorage {
         licenseExpiresAt: _readDateTime(preferences, _licenseExpiresAtKey),
         maxDevices: preferences.getInt(_maxDevicesKey),
         syncEnabled: preferences.getBool(_syncEnabledKey) ?? false,
+        cashBlindClosureEnabled:
+            preferences.getBool(_cashBlindClosureKey) ?? false,
+        cashPolicyRevision: preferences.getInt(_cashPolicyRevisionKey) ?? 0,
         receiptSettings: CompanyReceiptSettings(
           receiptDisplayName: _readString(preferences, _receiptDisplayNameKey),
           receiptDocument: _readString(preferences, _receiptDocumentKey),
@@ -218,6 +268,26 @@ class SharedPreferencesCachedSessionStorage implements CachedSessionStorage {
       session.company.documentNumber,
     );
     await _saveReceiptSettings(preferences, session.company.receiptSettings);
+    await preferences.setBool(
+      _cashBlindClosureKey,
+      session.company.cashBlindClosureEnabled,
+    );
+    await preferences.setInt(
+      _cashPolicyRevisionKey,
+      session.company.cashPolicyRevision,
+    );
+    await preferences.setBool(
+      _experienceRefreshKey,
+      session.company.experienceRefreshEnabled,
+    );
+    await preferences.setBool(
+      _onboardingEnabledKey,
+      session.company.onboardingEnabled,
+    );
+    await preferences.setString(
+      _experienceProfileKey,
+      session.company.experienceProfile.key,
+    );
     await _setOptionalString(
       preferences,
       _licensePlanKey,

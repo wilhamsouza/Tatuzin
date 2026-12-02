@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'dart:math' as math;
 
 import 'package:sqflite/sqflite.dart';
@@ -7,6 +9,7 @@ import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
 import '../../../app/core/errors/app_exceptions.dart';
 import '../../../app/core/utils/id_generator.dart';
+import '../../../app/core/sync/operational_sync_event.dart';
 import '../../carrinho/domain/entities/cart_item.dart';
 import '../../clientes/data/customer_credit_database_support.dart';
 import '../../estoque/data/support/inventory_balance_support.dart';
@@ -105,7 +108,7 @@ class SqliteSaleReturnRepository {
             replacementSaleId: row['replacement_sale_id'] as int?,
             replacementSaleReceiptNumber:
                 row['replacement_receipt_number'] as String?,
-            createdAt: DateTime.parse(row['created_at'] as String),
+            createdAt: BusinessTime.parseInstant(row['created_at'] as String),
             items:
                 itemsByReturnId[row['id'] as int] ??
                 const <SaleReturnItemRecord>[],
@@ -182,7 +185,7 @@ class SqliteSaleReturnRepository {
         for (final row in saleItemRows) row['id'] as int: row,
       };
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final receiptNumber = saleRow['numero_cupom'] as String? ?? '';
       final clientId = saleRow['cliente_id'] as int?;
       final cleanedReason = _cleanNullable(input.reason);
@@ -205,6 +208,36 @@ class SqliteSaleReturnRepository {
         'created_at': nowIso,
         'updated_at': nowIso,
       });
+      await txn.update(
+        TableNames.vendas,
+        {'customer_assignment_locked': 1},
+        where: 'id=?',
+        whereArgs: [input.saleId],
+      );
+      if (_operationalContext.hasRemoteSession) {
+        final lock = OperationalSyncEvent(
+          eventId: IdGenerator.next(),
+          feature: 'pdv',
+          entity: 'saleCustomerLock',
+          operation: 'append',
+          entityLocalId: '${saleRow['uuid']}',
+          occurredAt: BusinessTime.parseInstant(nowIso),
+          payload: {'saleUuid': saleRow['uuid']},
+        );
+        await txn.insert(TableNames.operationalSyncEvents, {
+          'event_id': lock.eventId,
+          'feature': lock.feature,
+          'entity': lock.entity,
+          'operation': lock.operation,
+          'entity_local_id': lock.entityLocalId,
+          'occurred_at': nowIso,
+          'payload_json': lock.encodePayload(),
+          'status': 'pending',
+          'attempt_count': 0,
+          'created_at': nowIso,
+          'updated_at': nowIso,
+        });
+      }
 
       for (final returnedItem in normalizedReturnedItems) {
         final itemRow = saleItemsById[returnedItem.saleItemId];

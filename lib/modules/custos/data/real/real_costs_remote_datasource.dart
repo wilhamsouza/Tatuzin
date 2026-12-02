@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import '../../../../app/core/errors/app_exceptions.dart';
 import '../../../../app/core/network/contracts/api_client_contract.dart';
 import '../../../../app/core/session/auth_token_storage.dart';
@@ -131,7 +132,7 @@ class RealCostsRemoteDatasource implements CostsRemoteDatasource {
         'type': input.type.dbValue,
         'category': input.category,
         'amountCents': input.amountCents,
-        'referenceDate': input.referenceDate.toUtc().toIso8601String(),
+        'referenceDate': BusinessTime.dateOnlyOnWire(input.referenceDate),
         'notes': input.notes,
         'isRecurring': input.isRecurring,
       },

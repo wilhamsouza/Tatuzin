@@ -109,10 +109,14 @@ class ProfitabilityReportsPage extends ConsumerWidget {
                         ),
                         ReportKpiItem(
                           label: 'Custo',
-                          value: AppFormatters.currencyFromCents(
-                            metrics.costCents,
-                          ),
-                          caption: 'Custo somado dos itens vendidos',
+                          value: metrics.hasKnownCost
+                              ? AppFormatters.currencyFromCents(
+                                  metrics.costCents,
+                                )
+                              : 'Não informado',
+                          caption: metrics.hasMissingCost
+                              ? 'Custo dos itens com valor informado'
+                              : 'Custo somado dos itens vendidos',
                           icon: Icons.payments_outlined,
                           accentColor: context.appColors.info.base,
                           onTap: () => applyDrilldown(
@@ -123,11 +127,17 @@ class ProfitabilityReportsPage extends ConsumerWidget {
                           ),
                         ),
                         ReportKpiItem(
-                          label: 'Lucro',
-                          value: AppFormatters.currencyFromCents(
-                            metrics.profitCents,
-                          ),
-                          caption: 'Resultado bruto do periodo',
+                          label: metrics.hasMissingCost && metrics.hasKnownCost
+                              ? 'Lucro parcial'
+                              : 'Lucro',
+                          value: metrics.hasKnownCost
+                              ? AppFormatters.currencyFromCents(
+                                  metrics.profitCents,
+                                )
+                              : 'Não informado',
+                          caption: metrics.hasMissingCost
+                              ? 'Há itens sem custo informado'
+                              : 'Resultado bruto do período',
                           icon: Icons.trending_up_rounded,
                           accentColor: metrics.profitCents < 0
                               ? context.appColors.cashflowNegative.base
@@ -145,8 +155,12 @@ class ProfitabilityReportsPage extends ConsumerWidget {
                         ),
                         ReportKpiItem(
                           label: 'Margem media',
-                          value: '${metrics.marginPercent.toStringAsFixed(1)}%',
-                          caption: 'Media ponderada pela receita',
+                          value: metrics.hasKnownCost
+                              ? '${metrics.marginPercent.toStringAsFixed(1)}%'
+                              : 'Não informada',
+                          caption: metrics.hasMissingCost
+                              ? 'Margem dos itens com custo informado'
+                              : 'Média ponderada pela receita',
                           icon: Icons.percent_rounded,
                           accentColor: context.appColors.interactive.base,
                           onTap: () => applyDrilldown(
@@ -420,9 +434,14 @@ class ProfitabilityReportsPage extends ConsumerWidget {
       0,
       (total, row) => total + row.quantityMil,
     );
-    final marginPercent = revenueCents <= 0
+    final knownRevenue = rows.fold<int>(
+      0,
+      (total, row) => total + row.knownRevenueCents,
+    );
+    final hasMissingCost = rows.any((row) => row.missingCostCount > 0);
+    final marginPercent = knownRevenue <= 0
         ? 0.0
-        : (profitCents / revenueCents) * 100;
+        : (profitCents / knownRevenue) * 100;
 
     return _ProfitabilityMetrics(
       revenueCents: revenueCents,
@@ -430,6 +449,8 @@ class ProfitabilityReportsPage extends ConsumerWidget {
       profitCents: profitCents,
       quantityMil: quantityMil,
       marginPercent: marginPercent,
+      hasMissingCost: hasMissingCost,
+      hasKnownCost: rows.any((row) => row.hasKnownCost),
     );
   }
 }
@@ -441,6 +462,8 @@ class _ProfitabilityMetrics {
     required this.profitCents,
     required this.quantityMil,
     required this.marginPercent,
+    required this.hasMissingCost,
+    required this.hasKnownCost,
   });
 
   final int revenueCents;
@@ -448,4 +471,6 @@ class _ProfitabilityMetrics {
   final int profitCents;
   final int quantityMil;
   final double marginPercent;
+  final bool hasMissingCost;
+  final bool hasKnownCost;
 }

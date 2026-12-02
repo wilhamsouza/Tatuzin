@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import { createApp } from '../../app';
 import { env } from '../../config/env';
 import { prisma } from '../../database/prisma';
+import { businessCalendarDay } from '../../shared/business-time';
 
 const runId = `tenant-costs-${Date.now()}`;
 
@@ -124,10 +125,13 @@ describe('tenant costs routes', () => {
   it('summarizes pending, paid and overdue costs', async () => {
     const fixture = await createFixture();
     await seedCosts(fixture.companyId);
+    // Include yesterday explicitly: on the first day it belongs to last month.
+    const startDate = businessCalendarDay(new Date());
+    startDate.setUTCDate(startDate.getUTCDate() - 1);
 
     const summary = await requestJson(
       'GET',
-      `/costs/summary?startDate=${fixture.monthStart}&endDate=${fixture.nextMonth}`,
+      `/costs/summary?startDate=${startDate.toISOString().slice(0, 10)}&endDate=${fixture.nextMonth}`,
       { token: fixture.token },
     );
 
@@ -207,7 +211,7 @@ describe('tenant costs routes', () => {
 });
 
 async function createFixture(options?: { createLicense?: boolean }) {
-  const now = new Date();
+  const now = businessCalendarDay(new Date());
   const monthStart = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
   );
@@ -292,7 +296,8 @@ async function createFixture(options?: { createLicense?: boolean }) {
 }
 
 async function seedCosts(companyId: string) {
-  const now = new Date();
+  const instant = new Date();
+  const now = businessCalendarDay(instant);
   const overdue = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   await prisma.cost.createMany({
     data: [
@@ -320,7 +325,7 @@ async function seedCosts(companyId: string) {
         amountCents: 7000,
         referenceDate: now,
         status: 'paid',
-        paidAt: now,
+        paidAt: instant,
         paymentMethod: 'pix',
       },
     ],

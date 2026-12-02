@@ -19,13 +19,17 @@ class OperationalSyncRunner {
     required AppSnapshotRemoteDataSource snapshotRemoteDataSource,
     required bool Function() shouldContinue,
     required void Function() onCacheSnapshotChanged,
+    Future<void> Function()? onCashWorkspaceDrained,
+    Future<void> Function()? onCashWorkspaceSyncStarting,
   }) : _queueRepository = queueRepository,
        _remoteDataSource = remoteDataSource,
        _projectionApplier = projectionApplier,
        _snapshotHydrator = snapshotHydrator,
        _snapshotRemoteDataSource = snapshotRemoteDataSource,
        _shouldContinue = shouldContinue,
-       _onCacheSnapshotChanged = onCacheSnapshotChanged;
+       _onCacheSnapshotChanged = onCacheSnapshotChanged,
+       _onCashWorkspaceDrained = onCashWorkspaceDrained,
+       _onCashWorkspaceSyncStarting = onCashWorkspaceSyncStarting;
 
   static const int maxEventsPerBatch = 100;
   static const int pullLimitPerPage = 100;
@@ -52,6 +56,8 @@ class OperationalSyncRunner {
   final AppSnapshotRemoteDataSource _snapshotRemoteDataSource;
   final bool Function() _shouldContinue;
   final void Function() _onCacheSnapshotChanged;
+  final Future<void> Function()? _onCashWorkspaceDrained;
+  final Future<void> Function()? _onCashWorkspaceSyncStarting;
 
   Future<SyncBatchResult> run({
     required bool retryOnly,
@@ -74,6 +80,19 @@ class OperationalSyncRunner {
       );
     }
 
+    String? cashWorkspaceError;
+    if (_onCashWorkspaceSyncStarting != null) {
+      try {
+        await _onCashWorkspaceSyncStarting();
+      } catch (error, stackTrace) {
+        cashWorkspaceError = error.toString();
+        AppLogger.error(
+          '[OperationalSync] cash_workspace_preflight_pending',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
     await _queueRepository.recoverStalePushing(staleAfter: stalePushingAfter);
     await _reportDiagnosticsSafely();
     await _executeSupportCommands();
@@ -85,10 +104,16 @@ class OperationalSyncRunner {
     );
 
     if (pending.isNotEmpty) {
+      if (!_shouldContinue()) {
+        return _cancelled(retryOnly: retryOnly, startedAt: startedAt);
+      }
       await _queueRepository.markPushing(pending, startedAt: DateTime.now());
       processedCount += pending.length;
       try {
         final checkpoint = await _queueRepository.readCheckpoint();
+        if (!_shouldContinue()) {
+          return _cancelled(retryOnly: retryOnly, startedAt: startedAt);
+        }
         final response = await _remoteDataSource.pushEvents(
           pending.map((item) => item.event).toList(growable: false),
           lastKnownServerVersion: checkpoint,
@@ -117,6 +142,22 @@ class OperationalSyncRunner {
           );
           syncedCount++;
         }
+        for (final deferred in response.pending) {
+          final matching = pending.where(
+            (item) => item.event.eventId == deferred.eventId,
+          );
+          if (matching.isEmpty) continue;
+          final item = matching.first;
+          await _queueRepository.markDeferred(
+            item,
+            code: deferred.code ?? 'SYNC_DEPENDENCY_PENDING',
+            message:
+                deferred.message ??
+                'Aguardando sincronização de uma dependência.',
+            processedAt: DateTime.now(),
+            nextRetryAt: _nextRetryAt([item]),
+          );
+        }
         for (final item in response.rejected) {
           await _queueRepository.markRejected(
             eventId: item.eventId,
@@ -136,6 +177,13 @@ class OperationalSyncRunner {
             processedAt: DateTime.now(),
           );
           conflictCount++;
+        }
+        if (pending.any(
+          (item) =>
+              item.event.entity == 'saleCustomerAssignment' ||
+              item.event.entity == 'fiadoReceipt',
+        )) {
+          _onCacheSnapshotChanged();
         }
       } catch (error, stackTrace) {
         failedCount += pending.length;
@@ -168,6 +216,22 @@ class OperationalSyncRunner {
     final refreshOutcome = _shouldContinue()
         ? await _pullAndRefreshSnapshot()
         : const _RefreshOutcome();
+    if (_shouldContinue() &&
+        !refreshOutcome.pullFailed &&
+        !refreshOutcome.snapshotFailed &&
+        _onCashWorkspaceDrained != null) {
+      try {
+        await _onCashWorkspaceDrained();
+        _onCacheSnapshotChanged();
+      } catch (error, stackTrace) {
+        cashWorkspaceError = error.toString();
+        AppLogger.error(
+          '[OperationalSync] cash_workspace_pending_after_push',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
     await _reportDiagnosticsSafely();
 
     return _result(
@@ -177,6 +241,8 @@ class OperationalSyncRunner {
       syncedCount: syncedCount,
       failedCount: failedCount,
       conflictCount: conflictCount,
+      cashWorkspaceFailed: cashWorkspaceError != null,
+      cashWorkspaceError: cashWorkspaceError,
       pullFailed: refreshOutcome.pullFailed,
       snapshotFailed: refreshOutcome.snapshotFailed,
       lastPullError: refreshOutcome.lastPullError,
@@ -238,14 +304,15 @@ class OperationalSyncRunner {
 
     try {
       final checkpoint = await _queueRepository.readCheckpoint();
-      final pullOutcome = await _pullOperationalPages(checkpoint);
-      final status = await _remoteDataSource.getStatus();
-      if (pullOutcome.canFastForwardWithStatus &&
-          _isVersionAhead(
-            status.currentServerVersion,
-            pullOutcome.appliedCheckpoint,
-          )) {
-        await _queueRepository.saveCheckpoint(status.currentServerVersion);
+      await _pullOperationalPages(checkpoint);
+      final applier = _projectionApplier;
+      if (applier is SqliteOperationalSyncProjectionApplier) {
+        if (await applier.retryPendingFiado(_remoteDataSource) > 0) {
+          _onCacheSnapshotChanged();
+        }
+        if (await applier.hasPendingFiado()) {
+          throw StateError('Fiado com eventos preservados para conferência.');
+        }
       }
       await _queueRepository.recordPullSucceeded(completedAt: DateTime.now());
     } catch (error, stackTrace) {
@@ -487,12 +554,11 @@ class OperationalSyncRunner {
     return all;
   }
 
-  Future<_PullPagesOutcome> _pullOperationalPages(String checkpoint) async {
+  Future<void> _pullOperationalPages(String checkpoint) async {
     var sinceVersion = checkpoint;
     var safeCheckpoint = checkpoint;
     var pageCount = 0;
     var processedChanges = 0;
-    var pulledAnyChange = false;
 
     while (_shouldContinue()) {
       if (pageCount >= maxPullPagesPerRun) {
@@ -500,20 +566,14 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_page_limit_reached '
           'pages=$pageCount checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
       if (processedChanges >= maxPullChangesPerRun) {
         AppLogger.warn(
           '[OperationalSync] pull_change_limit_reached '
           'changes=$processedChanges checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       final pageStartingCheckpoint = safeCheckpoint;
@@ -531,13 +591,9 @@ class OperationalSyncRunner {
             'page=$pageCount checkpoint=$safeCheckpoint',
           );
         }
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          canFastForwardWithStatus: !pulledAnyChange && !pull.hasMore,
-        );
+        return;
       }
 
-      pulledAnyChange = true;
       final remainingChanges = maxPullChangesPerRun - processedChanges;
       final applyOutcome = await _applyPulledChanges(
         pull,
@@ -552,14 +608,11 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_change_limit_reached '
           'changes=$processedChanges checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       if (!pull.hasMore) {
-        return _PullPagesOutcome(appliedCheckpoint: safeCheckpoint);
+        return;
       }
 
       if (!_isVersionAhead(safeCheckpoint, pageStartingCheckpoint)) {
@@ -567,19 +620,13 @@ class OperationalSyncRunner {
           '[OperationalSync] pull_page_non_advancing '
           'page=$pageCount checkpoint=$safeCheckpoint',
         );
-        return _PullPagesOutcome(
-          appliedCheckpoint: safeCheckpoint,
-          reachedSafetyLimit: true,
-        );
+        return;
       }
 
       sinceVersion = safeCheckpoint;
     }
 
-    return _PullPagesOutcome(
-      appliedCheckpoint: safeCheckpoint,
-      reachedSafetyLimit: true,
-    );
+    return;
   }
 
   Future<_ApplyPulledChangesOutcome> _applyPulledChanges(
@@ -628,7 +675,27 @@ class OperationalSyncRunner {
         continue;
       }
 
+      if (change.projectionWarning == 'SYNC_EVENT_NOT_ACCEPTED' &&
+          change.projection == null &&
+          (change.entity == 'fiadoNoteRecovery' ||
+              change.entity == 'fiadoReceipt' ||
+              change.entity == 'fiadoReceiptReversal')) {
+        safeCheckpoint = changeVersion;
+        await _queueRepository.saveCheckpoint(safeCheckpoint);
+        continue;
+      }
+      final applier = _projectionApplier;
+      if (applier is SqliteOperationalSyncProjectionApplier &&
+          applier.handlesFiado(change)) {
+        if (await applier.applyOrDeferFiado(change)) _onCacheSnapshotChanged();
+        safeCheckpoint = changeVersion;
+        await _queueRepository.saveCheckpoint(safeCheckpoint);
+        continue;
+      }
       if (change.projection == null) {
+        if (change.entity == 'fiadoReceipt') {
+          throw StateError('Recebimento remoto sem projeção verificável.');
+        }
         if (pull.usesProjectionContract && change.projectionWarning != null) {
           AppLogger.warn(
             '[OperationalSync] pull_projection_warning_skipped '
@@ -644,6 +711,11 @@ class OperationalSyncRunner {
       }
 
       await _projectionApplier.apply(change);
+      if (change.entity == 'fiadoReceipt' ||
+          change.entity == 'fiadoConflictReview' ||
+          change.projection?.containsKey('fiadoNote') == true) {
+        _onCacheSnapshotChanged();
+      }
       safeCheckpoint = changeVersion;
       await _queueRepository.saveCheckpoint(safeCheckpoint);
     }
@@ -731,6 +803,8 @@ class OperationalSyncRunner {
     int syncedCount = 0,
     int failedCount = 0,
     int conflictCount = 0,
+    bool cashWorkspaceFailed = false,
+    String? cashWorkspaceError,
     bool pullFailed = false,
     bool snapshotFailed = false,
     String? lastPullError,
@@ -745,6 +819,8 @@ class OperationalSyncRunner {
       reprocessedOnly: retryOnly,
       startedAt: startedAt,
       finishedAt: DateTime.now(),
+      cashWorkspaceFailed: cashWorkspaceFailed,
+      cashWorkspaceError: cashWorkspaceError,
       pullFailed: pullFailed,
       snapshotFailed: snapshotFailed,
       lastPullError: lastPullError,
@@ -765,18 +841,6 @@ class _RefreshOutcome {
   final bool snapshotFailed;
   final String? lastPullError;
   final String? lastSnapshotError;
-}
-
-class _PullPagesOutcome {
-  const _PullPagesOutcome({
-    required this.appliedCheckpoint,
-    this.canFastForwardWithStatus = false,
-    this.reachedSafetyLimit = false,
-  });
-
-  final String appliedCheckpoint;
-  final bool canFastForwardWithStatus;
-  final bool reachedSafetyLimit;
 }
 
 class _ApplyPulledChangesOutcome {

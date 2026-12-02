@@ -1,3 +1,4 @@
+import 'package:tatuzin/app/core/utils/business_time.dart';
 import 'package:tatuzin/app/core/database/app_database.dart';
 import 'package:tatuzin/app/core/database/table_names.dart';
 import 'package:tatuzin/app/core/sync/app_snapshot_hydrator.dart';
@@ -162,7 +163,10 @@ void main() {
       final queueRepository = SqliteOperationalSyncQueueRepository(appDatabase);
 
       final opened = await repository.openSession(initialFloatCents: 5000);
-      final closed = await repository.closeSession(countedBalanceCents: 6200);
+      final closed = await repository.closeSession(
+        countedBalanceCents: 6200,
+        notes: 'Diferença conferida na contagem.',
+      );
       final items = await queueRepository.listPending(
         limit: 10,
         retryOnly: false,
@@ -214,6 +218,46 @@ void main() {
   });
 
   group('SqliteOperationalSyncQueueRepository', () {
+    test('evento adiado persiste e volta à fila após o prazo', () async {
+      final appDatabase = _newIsolatedDatabase('deferred-retry');
+      addTearDown(() async => _disposeIsolatedDatabase(appDatabase));
+      final database = await appDatabase.database;
+      final repository = SqliteOperationalSyncQueueRepository(appDatabase);
+      final event = _event(entity: 'sale', id: 'deferred');
+      final now = DateTime(2026, 5, 5, 12);
+      await repository.enqueue(database, event: event);
+      final items = await repository.listPending(
+        limit: 10,
+        retryOnly: false,
+        now: now,
+      );
+      await repository.markPushing(items, startedAt: now);
+      await repository.markDeferred(
+        items.single,
+        code: 'DEPENDENCY',
+        message: 'aguardando',
+        processedAt: now,
+        nextRetryAt: now.add(const Duration(minutes: 1)),
+      );
+
+      final rows = await database.query(TableNames.operationalSyncEvents);
+      expect(
+        rows.single['status'],
+        OperationalSyncQueueStatus.pending.storageValue,
+      );
+      expect(rows.single['error_code'], 'DEPENDENCY');
+      expect(
+        await repository.listPending(limit: 10, retryOnly: false, now: now),
+        isEmpty,
+      );
+      final retry = await repository.listPending(
+        limit: 10,
+        retryOnly: false,
+        now: now.add(const Duration(minutes: 1)),
+      );
+      expect(retry.single.event.eventId, event.eventId);
+    });
+
     test(
       'sale/create reenviado com mesmo eventId continua idempotente',
       () async {
@@ -445,7 +489,7 @@ void main() {
     );
 
     test('backoff nao ocupa limit e nao esconde eventos elegiveis', () async {
-      final now = DateTime(2026, 5, 5, 12);
+      final now = DateTime.utc(2026, 5, 5, 15);
       final appDatabase = _newIsolatedDatabase('backoff-limit');
       addTearDown(() async => _disposeIsolatedDatabase(appDatabase));
       final database = await appDatabase.database;
@@ -462,9 +506,9 @@ void main() {
         TableNames.operationalSyncEvents,
         {
           'status': OperationalSyncQueueStatus.failed.storageValue,
-          'next_retry_at': now
-              .add(const Duration(minutes: 10))
-              .toIso8601String(),
+          'next_retry_at': BusinessTime.wallIso(
+            BusinessTime.inZone(now.add(const Duration(minutes: 10))),
+          ).replaceFirst(RegExp(r'Z$'), ''),
           'attempt_count': 1,
         },
         where: 'id <= ?',
@@ -502,6 +546,81 @@ void main() {
   });
 
   group('OperationalSyncRunner', () {
+    test('recebimento sem projeção não avança cursor financeiro', () async {
+      final queue = _MemoryOperationalSyncQueueRepository();
+      final runner = OperationalSyncRunner(
+        queueRepository: queue,
+        remoteDataSource: _FakeOperationalSyncRemoteDataSource(
+          pullResponse: OperationalSyncPullResponse(
+            currentServerVersion: '5',
+            nextSinceVersion: '5',
+            hasMore: false,
+            usesProjectionContract: true,
+            events: [
+              _pulledChange(
+                entity: 'fiadoReceipt',
+                eventId: 'fiado-missing',
+                serverVersion: '5',
+                projectionWarning: 'PROJECTION_NOT_FOUND',
+              ),
+            ],
+          ),
+        ),
+        snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+          version: '0',
+        ),
+        shouldContinue: () => true,
+        onCacheSnapshotChanged: () {},
+      );
+      final result = await runner.run(retryOnly: false);
+      expect(result.pullFailed, isTrue);
+      expect(queue.checkpoint, '0');
+      expect(queue.lastPullError, contains('projeção'));
+    });
+    test(
+      'evento adiado permanece pendente e não conta como sincronizado',
+      () async {
+        final event = _event(entity: 'sale', id: 'deferred-sale');
+        final queue = _MemoryOperationalSyncQueueRepository(events: [event]);
+        final remote = _FakeOperationalSyncRemoteDataSource(
+          pushResponse: OperationalSyncPushResponse(
+            protocolVersion: 2,
+            currentServerVersion: '0',
+            accepted: const [],
+            duplicates: const [],
+            rejected: const [],
+            conflicts: const [],
+            pending: [
+              OperationalSyncPushItemResult(
+                eventId: event.eventId,
+                entity: 'sale',
+                operation: 'create',
+                code: 'SYNC_DEPENDENCY_PENDING',
+              ),
+            ],
+          ),
+        );
+        final runner = OperationalSyncRunner(
+          queueRepository: queue,
+          remoteDataSource: remote,
+          snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+            version: '1',
+          ),
+          shouldContinue: () => true,
+          onCacheSnapshotChanged: () {},
+        );
+
+        final result = await runner.run(retryOnly: false);
+
+        expect(result.syncedCount, 0);
+        expect(result.failedCount, 0);
+        expect(
+          queue.statusByEventId[event.eventId],
+          'pending:SYNC_DEPENDENCY_PENDING',
+        );
+      },
+    );
+
     test('push trata accepted duplicate rejected e conflict', () async {
       final accepted = _event(entity: 'sale', id: 'accepted');
       final duplicate = _event(entity: 'cashSession', id: 'duplicate');
@@ -928,7 +1047,7 @@ void main() {
           appDatabase,
           categoryRepository: categoryRepository,
         );
-        final soldAt = DateTime.now().toIso8601String();
+        final soldAt = DateTime.now().toUtc().toIso8601String();
         final runner = OperationalSyncRunner(
           queueRepository: queue,
           remoteDataSource: _FakeOperationalSyncRemoteDataSource(
@@ -1580,6 +1699,73 @@ void main() {
       expect(applier.applied.single.eventId, 'sale-first-page-before-failure');
     });
 
+    test(
+      'cursor só avança após persistir o recebimento sem nota e permite vendas seguintes',
+      () async {
+        final app = _newIsolatedDatabase('fiado-checkpoint');
+        addTearDown(() => _disposeIsolatedDatabase(app));
+        final db = await app.database;
+        final queue = SqliteOperationalSyncQueueRepository(app);
+        final receipt = _pulledChange(
+          entity: 'fiadoReceipt',
+          eventId: 'receipt',
+          serverVersion: '1',
+          projection: {
+            'companyId': 'tenant',
+            'paymentUuid': 'receipt',
+            'saleUuid': 'missing',
+            'customerUuid': 'customer',
+            'amountCents': 50,
+            'occurredAt': '2026-05-05T10:00:00Z',
+            'paymentMethod': 'pix',
+          },
+        );
+        final sale = _pulledChange(
+          entity: 'sale',
+          eventId: 'next',
+          serverVersion: '2',
+          projection: {
+            'localUuid': 'next',
+            'entityServerId': 'next-id',
+            'status': 'active',
+          },
+        );
+        final runner = OperationalSyncRunner(
+          queueRepository: queue,
+          remoteDataSource: _FakeOperationalSyncRemoteDataSource(
+            pullResponse: OperationalSyncPullResponse(
+              currentServerVersion: '2',
+              nextSinceVersion: '2',
+              hasMore: false,
+              events: [receipt, sale],
+            ),
+          ),
+          projectionApplier: SqliteOperationalSyncProjectionApplier(
+            appDatabase: app,
+            companyRemoteId: 'tenant',
+          ),
+          snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+            version: '0',
+          ),
+          shouldContinue: () => true,
+          onCacheSnapshotChanged: () {},
+        );
+        await db.execute(
+          "CREATE TEMP TRIGGER fail_inbox BEFORE INSERT ON fiado_pull_pending BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END",
+        );
+        expect((await runner.run(retryOnly: false)).pullFailed, isTrue);
+        expect(await queue.readCheckpoint(), '0');
+        await db.execute('DROP TRIGGER fail_inbox');
+        expect((await runner.run(retryOnly: false)).pullFailed, isTrue);
+        expect(await queue.readCheckpoint(), '2');
+        expect((await db.query(TableNames.vendas)).single['uuid'], 'next');
+        expect(
+          (await db.query('fiado_pull_pending')).single['applied_at'],
+          isNull,
+        );
+      },
+    );
+
     test('hasMore true sem changes nao gera loop infinito', () async {
       final queue = _MemoryOperationalSyncQueueRepository();
       final remote = _FakeOperationalSyncRemoteDataSource(
@@ -1726,6 +1912,51 @@ void main() {
       );
       expect(queue.lastPullError, isNull);
     });
+
+    test(
+      'cash endpoint failure preserves accepted push and reports pending cash only',
+      () async {
+        final event = _event(entity: 'sale', id: 'sale-cash-endpoint-failed');
+        final queue = _MemoryOperationalSyncQueueRepository(events: [event]);
+        final remote = _FakeOperationalSyncRemoteDataSource(
+          pushResponse: OperationalSyncPushResponse(
+            currentServerVersion: '1',
+            accepted: [
+              OperationalSyncPushItemResult(
+                eventId: event.eventId,
+                entity: 'sale',
+                operation: 'create',
+                serverVersion: '1',
+              ),
+            ],
+            duplicates: const [],
+            rejected: const [],
+            conflicts: const [],
+          ),
+        );
+        final runner = OperationalSyncRunner(
+          queueRepository: queue,
+          remoteDataSource: remote,
+          snapshotRemoteDataSource: const _FakeAppSnapshotRemoteDataSource(
+            version: '0',
+          ),
+          shouldContinue: () => true,
+          onCacheSnapshotChanged: () {},
+          onCashWorkspaceDrained: () async {
+            throw const NetworkRequestException('cash temporarily offline');
+          },
+        );
+        final result = await runner.run(retryOnly: false);
+        expect(result.syncedCount, 1);
+        expect(result.failedCount, 0);
+        expect(queue.statusByEventId[event.eventId], 'accepted:1');
+        expect(result.cashWorkspaceFailed, isTrue);
+        expect(result.pullFailed, isFalse);
+        expect(result.snapshotFailed, isFalse);
+        expect(result.isClean, isFalse);
+        expect(result.message, contains('caixa continua pendente'));
+      },
+    );
 
     test('push ok com pull falhando registra estado parcial', () async {
       final event = _event(entity: 'sale', id: 'sale-pull-failed');
@@ -2082,6 +2313,17 @@ class _MemoryOperationalSyncQueueRepository
     required DateTime processedAt,
   }) async {
     statusByEventId[eventId] = 'duplicate:$serverVersion';
+  }
+
+  @override
+  Future<void> markDeferred(
+    OperationalSyncQueueItem item, {
+    required String code,
+    required String message,
+    required DateTime processedAt,
+    required DateTime nextRetryAt,
+  }) async {
+    statusByEventId[item.event.eventId] = 'pending:$code';
   }
 
   @override

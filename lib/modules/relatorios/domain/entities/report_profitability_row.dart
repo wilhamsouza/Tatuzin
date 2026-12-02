@@ -13,7 +13,10 @@ class ReportProfitabilityRow {
     this.productId,
     this.variantId,
     this.categoryId,
-  });
+    int? knownRevenueCents,
+    this.knownCostCount = 1,
+    this.missingCostCount = 0,
+  }) : knownRevenueCents = knownRevenueCents ?? revenueCents;
 
   final ReportGrouping grouping;
   final String label;
@@ -26,6 +29,11 @@ class ReportProfitabilityRow {
   final int costCents;
   final int profitCents;
   final int marginBasisPoints;
+  final int knownRevenueCents;
+  final int knownCostCount;
+  final int missingCostCount;
+
+  bool get hasKnownCost => knownCostCount > 0;
 
   double get marginPercent => marginBasisPoints / 100;
 }

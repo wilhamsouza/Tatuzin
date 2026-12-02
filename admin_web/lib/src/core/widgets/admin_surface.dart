@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 
 class AdminSurface extends StatelessWidget {
   const AdminSurface({
@@ -7,21 +8,21 @@ class AdminSurface extends StatelessWidget {
     this.title,
     this.subtitle,
     this.trailing,
-    this.padding = const EdgeInsets.all(24),
+    this.padding,
   });
 
   final Widget child;
   final String? title;
   final String? subtitle;
   final Widget? trailing;
-  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? padding;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
       child: Padding(
-        padding: padding,
+        padding: padding ?? EdgeInsets.all(context.appLayout.cardPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

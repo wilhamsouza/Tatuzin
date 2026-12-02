@@ -32,8 +32,8 @@ class ReportShortcutCard extends StatelessWidget {
           onTap: onTap,
           borderRadius: layout.radiusLg,
           padding: EdgeInsets.all(compact ? 10 : layout.compactCardPadding),
-          color: resolvedPalette.surface,
-          borderColor: resolvedPalette.border,
+          color: tokens.cardBackground,
+          borderColor: tokens.outlineSoft,
           child: compact
               ? _CompactShortcutContent(
                   title: title,
@@ -80,14 +80,14 @@ class _CompactShortcutContent extends StatelessWidget {
             Icon(
               Icons.chevron_right_rounded,
               size: layout.iconMd,
-              color: palette.onSurface.withValues(alpha: 0.82),
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ],
         ),
         SizedBox(height: layout.space4),
         Text(
           title,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(
             context,
@@ -99,7 +99,7 @@ class _CompactShortcutContent extends StatelessWidget {
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: palette.onSurface.withValues(alpha: 0.82),
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
       ],
@@ -135,7 +135,7 @@ class _WideShortcutContent extends StatelessWidget {
             children: [
               Text(
                 title,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(
                   context,
@@ -147,7 +147,7 @@ class _WideShortcutContent extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: palette.onSurface.withValues(alpha: 0.82),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
             ],
@@ -157,7 +157,7 @@ class _WideShortcutContent extends StatelessWidget {
         Icon(
           Icons.chevron_right_rounded,
           size: layout.iconMd,
-          color: palette.onSurface.withValues(alpha: 0.82),
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       ],
     );
@@ -179,7 +179,7 @@ class _ShortcutIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.88),
+        color: context.appColors.sectionBackground,
         borderRadius: BorderRadius.circular(context.appLayout.radiusMd),
       ),
       child: SizedBox.square(

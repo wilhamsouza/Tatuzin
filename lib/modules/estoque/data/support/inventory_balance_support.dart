@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../../../app/core/database/table_names.dart';
 import '../../../../app/core/errors/app_exceptions.dart';
+import 'central_stock_refresh_support.dart';
 
 class InventoryBalanceMutation {
   const InventoryBalanceMutation({
@@ -31,6 +32,7 @@ abstract final class InventoryBalanceSupport {
     required String insufficientProductStockMessage,
     required String insufficientVariantStockMessage,
   }) async {
+    if (quantityDeltaMil < 0) await CentralStockRefreshSupport.assertReady(db);
     if (productVariantId != null) {
       final variantRows = await db.query(
         TableNames.produtoVariantes,
@@ -98,7 +100,9 @@ abstract final class InventoryBalanceSupport {
     required String insufficientVariantStockMessage,
     DateTime? changedAt,
   }) async {
-    final changedAtIso = (changedAt ?? DateTime.now()).toIso8601String();
+    final changedAtIso = (changedAt ?? DateTime.now())
+        .toUtc()
+        .toIso8601String();
 
     final preview = await previewStockDelta(
       db,
@@ -155,7 +159,11 @@ abstract final class InventoryBalanceSupport {
       atualizado_em = ?
       WHERE id = ?
       ''',
-      [productId, (changedAt ?? DateTime.now()).toIso8601String(), productId],
+      [
+        productId,
+        (changedAt ?? DateTime.now()).toUtc().toIso8601String(),
+        productId,
+      ],
     );
   }
 }

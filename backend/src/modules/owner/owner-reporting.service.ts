@@ -1,3 +1,8 @@
+import { businessCalendarDay, businessDateKey, businessDayBoundary, businessTimeZone } from '../../shared/business-time';
+import { asRecord } from '../sync/materializers/payload-utils';
+import { pendingCashReconciliation } from '../cash/cash-financial-review';
+import { cashReceiptSummary } from "../cash/cash-receipt-summary";
+import { CashDivergenceReviewService, canReviewCash } from "../cash/cash-divergence-review.service";
 import type { Prisma } from '@prisma/client';
 
 import { prisma } from '../../database/prisma';
@@ -5,6 +10,8 @@ import { buildPaginatedResponse } from '../../shared/http/api-response';
 import { AppError } from '../../shared/http/app-error';
 import { toPaginationParams } from '../../shared/http/pagination';
 import type { AppContext } from '../app/app-context.types';
+import { resolveSaleActorUserId } from '../employees/employee-sale-attribution';
+import { inventoryItemsSql, type WorkspaceItem } from '../inventory/inventory-items';
 import type {
   OwnerCrmCustomersQueryInput,
   OwnerCrmSummaryQueryInput,
@@ -22,7 +29,6 @@ const DEFAULT_DAYS = 30;
 const MAX_DAYS = 90;
 const INACTIVE_CUSTOMER_DAYS = 90;
 const LOW_STOCK_THRESHOLD_MIL = 1000;
-const OWNER_REPORT_TIMEZONE = 'UTC';
 const CATEGORY_PRODUCT_SCAN_LIMIT = 250;
 
 type OwnerDateRange = {
@@ -81,17 +87,20 @@ type StockReportItem = {
   costPriceCents: number;
   salePriceCents: number;
   estimatedCostCents: number;
+  minimumStockMil?: number;
+  unitMeasure?: string;
+  stockStatus?: WorkspaceItem['status'];
 };
 
 export class OwnerReportingService {
   async getBusinessDashboard(context: AppContext) {
-    const today = startOfUtcDay(new Date());
+    const today = businessCalendarDay(new Date());
     const tomorrow = addDays(today, 1);
     const monthStart = startOfUtcMonth(today);
     const period = {
       startDate: formatDateOnly(monthStart),
       endDate: formatDateOnly(addDays(tomorrow, -1)),
-      timezone: OWNER_REPORT_TIMEZONE,
+      timezone: businessTimeZone,
     };
 
     const [
@@ -102,8 +111,8 @@ export class OwnerReportingService {
       products,
       employees,
     ] = await Promise.all([
-      this.aggregateSales(context.company.id, today, tomorrow),
-      this.aggregateSales(context.company.id, monthStart, tomorrow),
+      this.aggregateSales(context.company.id, businessDayBoundary(today), businessDayBoundary(tomorrow)),
+      this.aggregateSales(context.company.id, businessDayBoundary(monthStart), businessDayBoundary(tomorrow)),
       this.buildReceivablesSummary(context.company.id),
       this.getCrmSummary(context, { limit: 5 }),
       this.getStockSummary(context, { page: 1, pageSize: 10, limit: 5 }),
@@ -333,35 +342,32 @@ export class OwnerReportingService {
     context: AppContext,
     query: OwnerStockSummaryQueryInput,
   ) {
-    const items = await this.loadStockItems(context.company.id);
+    // Rollout follows the same company allowlist as the inventory workspace.
+    // Keep the previous report definition for companies outside the pilot.
+    const configuredMinimums = ownerUsesInventoryWorkspace(context.company.id);
+    const items = await this.loadStockItems(context.company.id, configuredMinimums);
     const outOfStockItems = items
       .filter((item) => item.currentStockMil <= 0)
-      .sort(compareStockItems)
-      .slice(0, query.limit);
+      .sort(compareStockItems);
     const lowStockItems = items
-      .filter(
-        (item) =>
-          item.currentStockMil > 0 &&
-          item.currentStockMil <= LOW_STOCK_THRESHOLD_MIL,
-      )
-      .sort(compareStockItems)
-      .slice(0, query.limit);
+      .filter((item) => configuredMinimums
+        ? item.stockStatus === 'belowMinimum'
+        : item.currentStockMil > 0 && item.currentStockMil <= LOW_STOCK_THRESHOLD_MIL)
+      .sort(compareStockItems);
 
     return {
       totalProducts: items.length,
-      lowStockCount: items.filter(
-        (item) =>
-          item.currentStockMil > 0 &&
-          item.currentStockMil <= LOW_STOCK_THRESHOLD_MIL,
-      ).length,
-      outOfStockCount: items.filter((item) => item.currentStockMil <= 0).length,
+      lowStockCount: lowStockItems.length,
+      outOfStockCount: outOfStockItems.length,
       totalEstimatedCostCents: items.reduce(
         (total, item) => total + item.estimatedCostCents,
         0,
       ),
-      lowStockThresholdMil: LOW_STOCK_THRESHOLD_MIL,
-      itemsLowStock: lowStockItems,
-      itemsOutOfStock: outOfStockItems,
+      // There is no company-wide cutoff when each SKU has its own minimum.
+      lowStockThresholdMil: configuredMinimums ? null : LOW_STOCK_THRESHOLD_MIL,
+      ...(configuredMinimums ? { lowStockRule: 'per_item_minimum' as const } : {}),
+      itemsLowStock: lowStockItems.slice(0, query.limit),
+      itemsOutOfStock: outOfStockItems.slice(0, query.limit),
     };
   }
 
@@ -369,8 +375,8 @@ export class OwnerReportingService {
     const customers = await this.loadCustomerCommercialSummaries(
       context.company.id,
     );
-    const monthStart = startOfUtcMonth(new Date());
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const monthStart = businessDayBoundary(startOfUtcMonth(businessCalendarDay(new Date())));
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const activeCustomers = customers.filter((customer) =>
       isCustomerActive(customer.summary, inactiveCutoff),
     );
@@ -406,7 +412,7 @@ export class OwnerReportingService {
     context: AppContext,
     query: OwnerCrmCustomersQueryInput,
   ) {
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const search = query.search.trim().toLocaleLowerCase('pt-BR');
     const customers = (await this.loadCustomerCommercialSummaries(
       context.company.id,
@@ -445,7 +451,7 @@ export class OwnerReportingService {
   }
 
   async getCrmCustomerDetail(context: AppContext, customerId: string) {
-    const inactiveCutoff = addDays(startOfUtcDay(new Date()), -INACTIVE_CUSTOMER_DAYS);
+    const inactiveCutoff = businessDayBoundary(addDays(businessCalendarDay(new Date()), -INACTIVE_CUSTOMER_DAYS));
     const customer = await this.loadSingleCustomerCommercialSummary(
       context.company.id,
       customerId,
@@ -522,7 +528,7 @@ export class OwnerReportingService {
     const items = await this.buildReceivableItems(context.company.id);
     const receivedThisMonthCents = await this.sumFiadoPaymentsSince(
       context.company.id,
-      startOfUtcMonth(new Date()),
+      businessDayBoundary(startOfUtcMonth(businessCalendarDay(new Date()))),
     );
     const filtered = items.filter((item) => {
       if (query.status === 'all') {
@@ -561,94 +567,55 @@ export class OwnerReportingService {
     query: OwnerEmployeesReportQueryInput,
   ) {
     const period = this.resolveDateRange(query);
-    const sessionRows = await prisma.sale.groupBy({
-      by: ['cashSessionId'],
+    const sales = await prisma.sale.findMany({
       where: {
         companyId: context.company.id,
         status: 'active',
-        soldAt: {
-          gte: period.start,
-          lt: period.endExclusive,
-        },
-        cashSession: {
-          is: {
-            userId: {
-              not: null,
-            },
-          },
-        },
-      },
-      _sum: {
-        totalAmountCents: true,
-      },
-      _count: {
-        id: true,
-      },
-      _max: {
-        soldAt: true,
-      },
-      orderBy: { _sum: { totalAmountCents: 'desc' } },
-      take: Math.max(query.limit, 25),
-    });
-    const cashSessionIds = sessionRows
-      .map((row) => row.cashSessionId)
-      .filter((value): value is string => value != null);
-
-    if (cashSessionIds.length === 0) {
-      return {
-        available: false,
-        reason: 'EMPLOYEE_REPORTS_NOT_AVAILABLE',
-        period: this.serializePeriod(period),
-        topEmployees: [],
-      };
-    }
-
-    const sessions = await prisma.cashSession.findMany({
-      where: {
-        companyId: context.company.id,
-        id: {
-          in: cashSessionIds,
-        },
-        userId: {
-          not: null,
-        },
-        user: {
-          memberships: {
-            some: {
-              companyId: context.company.id,
-            },
-          },
-        },
+        soldAt: { gte: period.start, lt: period.endExclusive },
       },
       select: {
         id: true,
-        userId: true,
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
+        sellerUserId: true,
+        totalAmountCents: true,
+        soldAt: true,
+        cashSession: { select: { userId: true } },
+        convertedOperationalOrder: { select: { sellerUserId: true } },
       },
     });
-    const sessionById = new Map(sessions.map((session) => [session.id, session]));
-    const userIds = Array.from(
-      new Set(
-        sessions
-          .map((session) => session.userId)
-          .filter((value): value is string => value != null),
-      ),
-    );
-
-    if (userIds.length === 0) {
-      return {
-        available: false,
-        reason: 'EMPLOYEE_REPORTS_NOT_AVAILABLE',
-        period: this.serializePeriod(period),
-        topEmployees: [],
-      };
+    // Older clients may only have an authenticated sync event or a cash session.
+    // Explicit sellers take precedence; sharing a cash session does not change them.
+    const events = sales.length === 0 ? [] : await prisma.syncEvent.findMany({
+      where: {
+        companyId: context.company.id,
+        entity: 'sale',
+        status: 'ACCEPTED',
+        entityServerId: { in: sales.map(sale => sale.id) },
+      },
+      select: { entityServerId: true, userId: true, occurredAt: true },
+      orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+    });
+    const eventsBySaleId = new Map<string, { userId: string; occurredAt: Date }>();
+    for (const event of events) {
+      if (event.entityServerId != null && !eventsBySaleId.has(event.entityServerId)) {
+        eventsBySaleId.set(event.entityServerId, event);
+      }
     }
+    const attributedSales = sales.map(sale => ({
+      sale,
+      userId: resolveSaleActorUserId(sale, eventsBySaleId.get(sale.id)),
+    }));
+    const candidateIds = [...new Set(attributedSales.map(row => row.userId)
+      .filter((id): id is string => id != null))];
+    // Never resolve a supplied/stored identity from another company's membership.
+    const users = candidateIds.length === 0 ? [] : await prisma.user.findMany({
+      where: {
+        id: { in: candidateIds },
+        memberships: { some: { companyId: context.company.id } },
+      },
+      select: { id: true, name: true, email: true },
+    });
+    const usersById = new Map(users.map(user => [user.id, user]));
+    const userIds = users.map(user => user.id);
 
     const profiles = await prisma.employeeProfile.findMany({
       where: {
@@ -684,32 +651,25 @@ export class OwnerReportingService {
       }
     >();
 
-    for (const row of sessionRows) {
-      const session =
-        row.cashSessionId == null ? null : sessionById.get(row.cashSessionId);
-      const userId = session?.userId;
-      if (userId == null) {
-        continue;
-      }
+    for (const { sale, userId } of attributedSales) {
+      if (userId == null) continue;
+      const user = usersById.get(userId);
+      if (user == null) continue;
       const profile = profilesByUserId.get(userId);
-      const user = session?.user;
       const current = aggregates.get(userId) ?? {
         employeeId: profile?.id ?? userId,
         userId,
-        name: safeName(profile?.name) ?? safeName(user?.name) ?? user?.email ?? 'Funcionario',
+        name: safeName(profile?.name) ?? safeName(user.name) ?? user.email ?? 'Funcionario',
         role: profile?.role ?? null,
         status: profile?.status ?? null,
         salesAmountCents: 0,
         salesCount: 0,
         lastSaleAt: null,
       };
-      current.salesAmountCents += row._sum.totalAmountCents ?? 0;
-      current.salesCount += readGroupedCount(row._count);
-      if (
-        row._max.soldAt != null &&
-        (current.lastSaleAt == null || row._max.soldAt > current.lastSaleAt)
-      ) {
-        current.lastSaleAt = row._max.soldAt;
+      current.salesAmountCents += sale.totalAmountCents;
+      current.salesCount += 1;
+      if (current.lastSaleAt == null || sale.soldAt > current.lastSaleAt) {
+        current.lastSaleAt = sale.soldAt;
       }
       aggregates.set(userId, current);
     }
@@ -786,12 +746,43 @@ export class OwnerReportingService {
             where: {
               companyId: context.company.id,
               saleId: { in: saleIds },
-              eventType: { in: ['sale_return_admin', 'sale_canceled_admin'] },
+              eventType: { in: ['sale_return_admin', 'sale_canceled_admin', 'sale_cancellation', 'fiado_sale_cancellation'] },
             },
             orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }],
           });
 
+    const metadata = session.payload != null && typeof session.payload === 'object' && !Array.isArray(session.payload) ? session.payload : {};
+    const divergenceReview = await new CashDivergenceReviewService().get(context, cashSessionId);
+    const financialConflicts = await pendingCashReconciliation(prisma, session);
+    const history = session.workspaceVersion === 3 ? [] : await prisma.financialEvent.findMany({where: {
+      companyId: context.company.id, eventType: 'legacy_cash_recovery_review',
+      metadata: {path: ['cashSessionId'], equals: session.id},
+    }, orderBy: [{createdAt: 'asc'}, {id: 'asc'}]});
+    const historyOrigin = history.at(-1)?.metadata as {originalUserId?: string | null; originalDeviceId?: string | null} | undefined;
+    const originalUserId = historyOrigin?.originalUserId ?? null;
+    const originalDeviceId = historyOrigin?.originalDeviceId ?? null;
+    const recoveryClosure = history.some(row =>
+      asRecord(asRecord(row.metadata).input).decision === 'CLOSED_WITH_PENDING_RECONCILIATION');
+    const knownOrigin = originalUserId !== null && originalDeviceId !== null;
     return {
+      financialConflicts,
+      exceptionalClosure: metadata.exceptionalClosure ?? null,
+      legacyRecovery: session.workspaceVersion === 3 ? null : {
+        status: recoveryClosure ? 'CLOSED_WITH_PENDING_RECONCILIATION'
+          : session.status === 'closed' ? 'HISTORICAL_CLOSURE_PRESERVED' : 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        knownOrigin, sessionUuid: session.localUuid, sourceUserId: originalUserId, sourceDeviceId: originalDeviceId,
+        reviews: history.map(row => ({id: row.id, recordedAt: row.createdAt, audit: row.metadata})),
+        originalCloseRecorded: session.closedAt !== null && session.closingBalanceCents !== null,
+      },
+      cashWorkspaceVersion: session.workspaceVersion,
+      device: serializeCashSessionDevice(session.device),
+      hasLateMovements: cashSessionLateMovements(session),
+      openingAwaitingConfirmation: metadata.openingDetails == null ? null : metadata.awaitingInitialFloatConfirmation === true,
+      openingDetails: metadata.openingDetails ?? null,
+      closingDetails: metadata.closingDetails ?? null,
+      divergenceReview,
+      divergenceReviewHistory: divergenceReview?.comments ?? [],
+      canReview: session.status === 'closed' && divergenceReview != null && canReviewCash(context),
       session: serializeCashSessionRow(session),
       employee: serializeCashSessionEmployee(session.user),
       values: serializeCashSessionValues(session),
@@ -827,6 +818,16 @@ export class OwnerReportingService {
   ) {
     const now = new Date();
     const result = await prisma.$transaction(async (tx) => {
+      const workspaceSession=await tx.cashSession.findFirst({where:{id:cashSessionId,companyId:context.company.id},select:{workspaceVersion:true}});
+      if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
+        OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}},
+          {financialEvents: {some: {companyId: context.company.id, eventType: 'sale_payment'}}}]}});
+      if (managed) {
+        throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
       const sale = await tx.sale.findFirst({
         where: {
           id: saleId,
@@ -939,6 +940,16 @@ export class OwnerReportingService {
   ) {
     const now = new Date();
     const result = await prisma.$transaction(async (tx) => {
+      const workspaceSession=await tx.cashSession.findFirst({where:{id:cashSessionId,companyId:context.company.id},select:{workspaceVersion:true}});
+      if(workspaceSession?.workspaceVersion===3)throw new AppError('Realize a operacao no app com o funcionario autorizado e seu caixa atual.',409,'CASH_V3_REFUND_REQUIRES_OPERATOR_APP');
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE "companyId" = ${context.company.id} AND id = ${saleId} FOR UPDATE`;
+      const managed = await tx.sale.findFirst({where: {companyId: context.company.id, id: saleId, cashSessionId,
+        OR: [{fiadoNotes: {some: {companyId: context.company.id}}},
+          {fiadoPayments: {some: {companyId: context.company.id}}},
+          {financialEvents: {some: {companyId: context.company.id, eventType: 'sale_payment'}}}]}});
+      if (managed) {
+        throw new AppError('Venda de fiado exige operação conciliada.', 409, 'FIADO_CANCELLATION_REVIEW_REQUIRED');
+      }
       const sale = await tx.sale.findFirst({
         where: {
           id: saleId,
@@ -1049,15 +1060,15 @@ export class OwnerReportingService {
     startDate?: string;
     endDate?: string;
   }): OwnerDateRange {
-    const today = startOfUtcDay(new Date());
+    const today = businessCalendarDay(new Date());
     const defaultEndExclusive = addDays(today, 1);
     const defaultStart = addDays(defaultEndExclusive, -DEFAULT_DAYS);
     const start =
-      input.startDate == null ? defaultStart : startOfUtcDay(parseDate(input.startDate));
+      input.startDate == null ? defaultStart : parseDate(input.startDate);
     const endExclusive =
       input.endDate == null
         ? defaultEndExclusive
-        : addDays(startOfUtcDay(parseDate(input.endDate)), 1);
+        : addDays(parseDate(input.endDate), 1);
 
     if (start >= endExclusive) {
       throw new AppError(
@@ -1079,11 +1090,11 @@ export class OwnerReportingService {
     }
 
     return {
-      start,
-      endExclusive,
+      start: businessDayBoundary(start),
+      endExclusive: businessDayBoundary(endExclusive),
       startDate: formatDateOnly(start),
       endDate: formatDateOnly(addDays(endExclusive, -1)),
-      timezone: OWNER_REPORT_TIMEZONE,
+      timezone: businessTimeZone,
     };
   }
 
@@ -1274,7 +1285,28 @@ export class OwnerReportingService {
       .slice(0, limit);
   }
 
-  private async loadStockItems(companyId: string): Promise<StockReportItem[]> {
+  private async loadStockItems(companyId: string, configuredMinimums: boolean): Promise<StockReportItem[]> {
+    if (configuredMinimums) {
+      // The owner report intentionally monitors active operational SKUs only.
+      // Read their quantities, minimums and statuses from the same source as
+      // Estoque; do not also count a variant product's aggregate parent row.
+      const rows = await prisma.$queryRaw<WorkspaceItem[]>`${inventoryItemsSql(companyId)} SELECT * FROM items WHERE "isActive" ORDER BY name,"productId","productVariantId" NULLS FIRST`;
+      return rows.map((item) => ({
+        id: item.id,
+        productId: item.productId,
+        productVariantId: item.productVariantId,
+        name: item.name,
+        variantName: item.variantName,
+        sku: item.sku,
+        currentStockMil: item.currentStockMil,
+        costPriceCents: item.costPriceCents,
+        salePriceCents: item.salePriceCents,
+        estimatedCostCents: stockValueCents(item.currentStockMil, item.costPriceCents),
+        minimumStockMil: item.minimumStockMil,
+        unitMeasure: item.unitMeasure,
+        stockStatus: item.status,
+      }));
+    }
     const products = await prisma.product.findMany({
       where: {
         companyId,
@@ -1383,7 +1415,6 @@ export class OwnerReportingService {
       },
       include: cashSessionDetailInclude,
       orderBy: [{ openedAt: 'desc' }, { createdAt: 'desc' }],
-      take: 250,
     });
 
     if (search.length === 0) {
@@ -1408,11 +1439,12 @@ export class OwnerReportingService {
     return prisma.sale.findMany({
       where: { companyId, cashSessionId },
       include: {
+        cashSession: {select:{workspaceVersion:true}},
         customer: { select: { id: true, name: true } },
         items: { orderBy: { createdAt: 'asc' } },
         financialEvents: {
           where: {
-            eventType: { in: ['sale_return_admin', 'sale_canceled_admin'] },
+            eventType: { in: ['sale_return_admin', 'sale_canceled_admin', 'sale_cancellation', 'fiado_sale_cancellation', 'sale_refund'] },
           },
           orderBy: { createdAt: 'desc' },
         },
@@ -1719,6 +1751,7 @@ const customerSummarySelect = {
 } satisfies Prisma.CustomerSelect;
 
 const cashSessionDetailInclude = {
+  device: { select: { id: true, deviceLabel: true, platform: true } },
   user: {
     select: {
       id: true,
@@ -1734,11 +1767,12 @@ const cashSessionDetailInclude = {
       paymentType: true,
       totalAmountCents: true,
       soldAt: true,
+      createdAt: true,
+      financialEvents: { select: { eventType: true } },
     },
   },
   cashEvents: {
     orderBy: { createdAt: 'desc' },
-    take: 50,
   },
 } satisfies Prisma.CashSessionInclude;
 
@@ -1749,6 +1783,7 @@ type OwnerCashSessionRow = Prisma.CashSessionGetPayload<{
 type OwnerCashSessionSale = Prisma.SaleGetPayload<{
   include: {
     customer: { select: { id: true; name: true } };
+    cashSession: { select: { workspaceVersion: true } };
     items: true;
     financialEvents: true;
   };
@@ -1846,7 +1881,6 @@ function filterCashSessionsByStatus(
 }
 
 function buildCashSessionsSummary(sessions: OwnerCashSessionRow[]) {
-  const paymentTotals = new Map<string, { label: string; amountCents: number; count: number }>();
   let totalSoldCents = 0;
   let salesCount = 0;
   let cashInflowCents = 0;
@@ -1859,15 +1893,7 @@ function buildCashSessionsSummary(sessions: OwnerCashSessionRow[]) {
       }
       totalSoldCents += sale.totalAmountCents;
       salesCount += 1;
-      const key = normalizePaymentKey(sale.paymentMethod);
-      const current = paymentTotals.get(key) ?? {
-        label: friendlyPaymentMethod(sale.paymentMethod),
-        amountCents: 0,
-        count: 0,
-      };
-      current.amountCents += sale.totalAmountCents;
-      current.count += 1;
-      paymentTotals.set(key, current);
+
     }
     for (const event of session.cashEvents) {
       if (event.amountCents >= 0) {
@@ -1878,18 +1904,20 @@ function buildCashSessionsSummary(sessions: OwnerCashSessionRow[]) {
     }
   }
 
+  const receipts = cashReceiptSummary(sessions);
   return {
     totalSoldCents,
     totalSessions: sessions.length,
+    openSessions: sessions.filter(session => normalizeCashSessionStatus(session) === 'open').length,
+    closedSessions: sessions.filter(session => normalizeCashSessionStatus(session) === 'closed').length,
+    totalDifferenceCents: sessions.filter(session => normalizeCashSessionStatus(session) === 'closed').reduce((total, session) => total + cashDifferenceCents(session), 0),
     sessionsWithDifference: sessions.filter((session) => cashDifferenceCents(session) !== 0).length,
     totalCashInflowCents: cashInflowCents,
     totalCashOutflowCents: cashOutflowCents,
     averageTicketCents: averageCents(totalSoldCents, salesCount),
     salesCount,
-    byPaymentMethod: [...paymentTotals.entries()].map(([key, value]) => ({
-      key,
-      ...value,
-    })),
+    ...receipts,
+    byPaymentMethod: receipts.byPaymentMethod.map(item => ({...item,label:friendlyPaymentMethod(item.key)})),
   };
 }
 
@@ -1897,13 +1925,18 @@ function serializeCashSessionRow(session: OwnerCashSessionRow) {
   const totals = buildCashSessionsSummary([session]);
   return {
     id: session.id,
+    device: serializeCashSessionDevice(session.device),
+    hasLateMovements: cashSessionLateMovements(session),
     shortId: shortIdentifier(session.localId ?? session.localUuid ?? session.id),
     localId: safeName(session.localId),
     openedAt: session.openedAt?.toISOString() ?? session.createdAt.toISOString(),
     closedAt: session.closedAt?.toISOString() ?? null,
     employee: serializeCashSessionEmployee(session.user),
     status: normalizeCashSessionStatus(session),
-    statusLabel: cashStatusLabel(session),
+    statusLabel: asRecord(session.payload).legacyExceptionalClosure || asRecord(session.payload).exceptionalClosure
+      ? 'Fechado com pendências de conciliação' : cashStatusLabel(session),
+    receiptBreakdownAvailable: totals.receiptBreakdownAvailable,
+    receiptBreakdownUnavailableReason: totals.receiptBreakdownUnavailableReason,
     totalSoldCents: totals.totalSoldCents,
     totalCashCents: totals.byPaymentMethod.find((item) => item.key === 'dinheiro')?.amountCents ?? 0,
     totalCardCents: totals.byPaymentMethod
@@ -1919,6 +1952,17 @@ function serializeCashSessionRow(session: OwnerCashSessionRow) {
     salesCount: totals.salesCount,
     notes: safeName(session.notes),
   };
+}
+
+function serializeCashSessionDevice(device: OwnerCashSessionRow['device']) {
+  return device == null ? null : {id:device.id,name:device.deviceLabel,platform:device.platform};
+}
+function cashSessionLateMovements(session: OwnerCashSessionRow) {
+  const payload = session.payload != null && typeof session.payload === 'object' && !Array.isArray(session.payload) ? session.payload : {};
+  if (session.status !== 'closed' || payload.closingDetails == null) return null;
+  // Session updatedAt is frozen by the V2 materializer after first closure.
+  // Sale.createdAt and CashEvent.updatedAt are server ingestion timestamps.
+  return session.sales.some(sale => sale.createdAt > session.updatedAt) || session.cashEvents.some(event => event.updatedAt > session.updatedAt);
 }
 
 function serializeCashSessionEmployee(
@@ -1957,12 +2001,12 @@ function serializePostSaleFinancialEvent(event: Prisma.FinancialEventGetPayload<
     id: event.id,
     type: event.eventType,
     title:
-      event.eventType === 'sale_canceled_admin'
-        ? 'Cancelamento administrativo'
-        : 'Troca/devolucao administrativa',
+      event.eventType === 'sale_refund' ? 'Devolução financeira confirmada'
+        : event.eventType === 'sale_return_admin' ? 'Troca/devolucao administrativa'
+        : 'Cancelamento administrativo',
     amountCents: event.amountCents,
     paymentMethod: friendlyPaymentMethod(event.paymentType),
-    notes: safeMetadataReason(event.metadata),
+    notes: safeMetadataReason(event.metadata) ?? safeMetadataReason(asRecord(asRecord(asRecord(event.metadata).input).refund) as Prisma.JsonObject),
     createdAt: event.createdAt.toISOString(),
   };
 }
@@ -1984,8 +2028,9 @@ function serializeCashSessionSale(sale: OwnerCashSessionSale, context: AppContex
     paymentMethod: friendlyPaymentMethod(sale.paymentMethod),
     soldAt: sale.soldAt.toISOString(),
     canceledAt: sale.canceledAt?.toISOString() ?? null,
-    canCancel: canPerformPostSaleAction(context, sale.status),
-    canReturn: canPerformPostSaleAction(context, sale.status),
+    canCancel: sale.cashSession?.workspaceVersion !== 3 && canPerformPostSaleAction(context, sale.status),
+    canReturn: sale.cashSession?.workspaceVersion !== 3 && canPerformPostSaleAction(context, sale.status),
+    actionUnavailableReason: sale.cashSession?.workspaceVersion === 3 ? 'CASH_V3_REFUND_REQUIRES_OPERATOR_APP' : null,
     actions: sale.financialEvents.map(serializePostSaleFinancialEvent),
     items: sale.items.map((item) => ({
       id: item.id,
@@ -2083,6 +2128,12 @@ function saleStatusLabel(status: string) {
 
 function cashEventTitle(type: string) {
   const normalized = type.toLowerCase();
+  if (normalized === 'sale_refund') return 'Devolução em dinheiro';
+  if (normalized === 'audited_cash_adjustment') return 'Ajuste de caixa auditado';
+  if (normalized === 'recebimento_fiado') return 'Recebimento de fiado';
+  if (normalized === 'estorno_recebimento_fiado') return 'Estorno de recebimento de fiado';
+  if (normalized === 'fiado_conflict_credit') return 'Recebimento destinado a haver';
+  if (normalized === 'fiado_conflict_credit_reversal') return 'Estorno de haver';
   if (normalized.includes('sangria') || normalized.includes('withdraw')) {
     return 'Sangria';
   }
@@ -2169,13 +2220,7 @@ function parseDate(value: string) {
   if (Number.isNaN(parsed.getTime())) {
     throw new AppError('Data invalida.', 422, 'OWNER_REPORT_DATE_INVALID');
   }
-  return parsed;
-}
-
-function startOfUtcDay(date: Date) {
-  return new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-  );
+  return /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? parsed : businessCalendarDay(parsed);
 }
 
 function startOfUtcMonth(date: Date) {
@@ -2191,9 +2236,9 @@ function formatDateOnly(date: Date) {
 }
 
 function groupDateKey(date: Date, groupBy: 'day' | 'week' | 'month') {
-  const day = startOfUtcDay(date);
+  const day = businessCalendarDay(date);
   if (groupBy === 'day') {
-    return formatDateOnly(day);
+    return businessDateKey(date);
   }
   if (groupBy === 'month') {
     return `${day.getUTCFullYear()}-${String(day.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -2256,4 +2301,11 @@ function compareStockItems(left: StockReportItem, right: StockReportItem) {
 
 function isString(value: string | null): value is string {
   return value != null;
+}
+
+// Kept local to avoid importing an Express router into reporting services.
+function ownerUsesInventoryWorkspace(companyId: string) {
+  const companies = (process.env.INVENTORY_WORKSPACE_PILOT_COMPANY_IDS ?? '')
+    .split(',').map((value) => value.trim()).filter(Boolean);
+  return companies.includes('*') || companies.includes(companyId);
 }

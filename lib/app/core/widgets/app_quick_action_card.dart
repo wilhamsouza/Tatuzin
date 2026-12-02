@@ -28,13 +28,13 @@ class AppQuickActionCard extends StatelessWidget {
     return AppCard(
       onTap: onTap,
       padding: EdgeInsets.all(layout.cardPadding - 2),
-      color: resolvedPalette.surface,
-      borderColor: resolvedPalette.border,
+      color: tokens.cardBackground,
+      borderColor: tokens.outlineSoft,
       child: Row(
         children: [
           DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.88),
+              color: tokens.sectionBackground,
               borderRadius: BorderRadius.circular(layout.radiusMd),
             ),
             child: Padding(
@@ -62,7 +62,7 @@ class AppQuickActionCard extends StatelessWidget {
                 Text(
                   subtitle,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: resolvedPalette.onSurface.withValues(alpha: 0.82),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -72,7 +72,7 @@ class AppQuickActionCard extends StatelessWidget {
           Icon(
             Icons.chevron_right_rounded,
             size: layout.iconMd,
-            color: resolvedPalette.onSurface.withValues(alpha: 0.82),
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ],
       ),

@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -74,7 +76,8 @@ class _PurchaseFormPageState extends ConsumerState<PurchaseFormPage> {
         purchase?.paidAmountCents ?? 0,
       ),
     );
-    _purchasedAt = purchase?.purchasedAt ?? DateTime.now();
+    _purchasedAt =
+        purchase?.purchasedAt ?? BusinessTime.calendarDay(DateTime.now());
     _dueDate = purchase?.dueDate;
     _selectedSupplierId =
         purchase?.supplierId ?? widget.args?.preselectedSupplierId;

@@ -1,5 +1,10 @@
+import 'package:tatuzin/app/core/utils/business_time.dart';
+
 class RemoteCashSessionRecord {
   const RemoteCashSessionRecord({
+    this.openingDetails,
+    this.closingDetails,
+    this.closedWithLegacyRecovery = false,
     required this.remoteId,
     required this.localUuid,
     required this.operatorName,
@@ -17,6 +22,13 @@ class RemoteCashSessionRecord {
   factory RemoteCashSessionRecord.fromJson(Map<String, dynamic> json) {
     final remoteId = json['id'] as String;
     return RemoteCashSessionRecord(
+      openingDetails: json['openingDetails'] is Map
+          ? Map<String, dynamic>.from(json['openingDetails'] as Map)
+          : null,
+      closingDetails: json['closingDetails'] is Map
+          ? Map<String, dynamic>.from(json['closingDetails'] as Map)
+          : null,
+      closedWithLegacyRecovery: json['closedWithLegacyRecovery'] == true,
       remoteId: remoteId,
       localUuid: (json['localUuid'] as String?)?.trim().isNotEmpty == true
           ? json['localUuid'] as String
@@ -24,20 +36,23 @@ class RemoteCashSessionRecord {
       operatorName: _cleanNullable(json['operatorName'] as String?),
       status: (json['status'] as String?) ?? 'open',
       openedAt: json['openedAt'] == null
-          ? DateTime.parse(json['createdAt'] as String)
-          : DateTime.parse(json['openedAt'] as String),
+          ? BusinessTime.parseInstant(json['createdAt'] as String)
+          : BusinessTime.parseInstant(json['openedAt'] as String),
       closedAt: json['closedAt'] == null
           ? null
-          : DateTime.parse(json['closedAt'] as String),
+          : BusinessTime.parseInstant(json['closedAt'] as String),
       initialFloatCents: json['openingBalanceCents'] as int? ?? 0,
       expectedBalanceCents: json['expectedBalanceCents'] as int?,
       countedBalanceCents: json['closingBalanceCents'] as int?,
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
     );
   }
 
+  final Map<String, dynamic>? openingDetails;
+  final Map<String, dynamic>? closingDetails;
+  final bool closedWithLegacyRecovery;
   final String remoteId;
   final String localUuid;
   final String? operatorName;

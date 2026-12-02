@@ -1,5 +1,11 @@
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
+import '../../../app/core/utils/business_time.dart';
+import '../../relatorios/data/support/report_sql_filters_support.dart';
+import '../../relatorios/domain/entities/report_filter.dart';
+import '../../caixa/data/cash_database_support.dart';
+import '../../caixa/data/cash_workspace_store.dart';
+import '../../caixa/domain/entities/cash_enums.dart';
 import '../domain/entities/operational_dashboard_snapshot.dart';
 import '../domain/repositories/operational_dashboard_repository.dart';
 
@@ -12,35 +18,45 @@ class SqliteOperationalDashboardRepository
   @override
   Future<OperationalDashboardSnapshot> fetchSnapshot() async {
     final database = await _appDatabase.database;
-    final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day).toIso8601String();
-    final tomorrowStart = DateTime(
-      now.year,
-      now.month,
-      now.day + 1,
-    ).toIso8601String();
-
-    final salesRows = await database.rawQuery(
-      '''
-      SELECT COALESCE(SUM(valor_final_centavos), 0) AS total
-      FROM ${TableNames.vendas}
-      WHERE status = 'ativa'
-        AND data_venda >= ?
-        AND data_venda < ?
-    ''',
-      [todayStart, tomorrowStart],
+    final today = BusinessTime.calendarDay(DateTime.now());
+    final period = ReportSqlFiltersSupport.dateRangeClause(
+      column: 'data_venda',
+      filter: ReportFilter(
+        start: today,
+        endExclusive: DateTime(today.year, today.month, today.day + 1),
+      ),
     );
 
-    final cashSessionRows = await database.rawQuery('''
-      SELECT id, saldo_final_centavos
-      FROM ${TableNames.caixaSessoes}
-      WHERE status = 'aberto'
-      ORDER BY aberta_em DESC
-      LIMIT 1
-    ''');
-    final currentCashSessionId = cashSessionRows.isEmpty
-        ? null
-        : cashSessionRows.first['id'] as int?;
+    final salesRows = await database.rawQuery('''
+      SELECT COALESCE(SUM(valor_final_centavos), 0) AS total, COUNT(*) AS quantidade
+      FROM ${TableNames.vendas}
+      WHERE status = 'ativa'
+        ${period.sql}
+    ''', period.arguments);
+
+    final cash = await CashDatabaseSupport.getOpenSessionRow(
+      database,
+      includeUnjoined: true,
+    );
+    final currentCashSessionId = cash?['id'] as int?;
+    final employeeWorkspace = CashDatabaseSupport.isEmployeeWorkspace(
+      await CashWorkspaceStore.read(database, 'cash.employee.context'),
+    );
+    final needsLegacyRecovery =
+        cash == null &&
+        employeeWorkspace &&
+        await CashDatabaseSupport.hasOpenLegacySession(database);
+    final workspace = cash == null
+        ? <String, dynamic>{}
+        : await CashWorkspaceStore.read(
+            database,
+            'cash.workspace:${cash['uuid']}',
+          );
+    final cashStatus = cash == null
+        ? CashSessionStatus.closed
+        : CashSessionStatusX.fromDb(
+            workspace['status'] as String? ?? cash['status'] as String,
+          );
 
     final pendingFiadoRows = await database.rawQuery('''
       SELECT
@@ -56,7 +72,9 @@ class SqliteOperationalDashboardRepository
       WHERE status IN ('draft', 'open', 'in_preparation', 'ready')
     ''');
 
-    final recentMovementRows = await database.rawQuery('''
+    final recentMovementRows = employeeWorkspace && currentCashSessionId == null
+        ? <Map<String, Object?>>[]
+        : await database.rawQuery('''
       SELECT
         tipo_movimento,
         valor_centavos,
@@ -64,15 +82,19 @@ class SqliteOperationalDashboardRepository
         criado_em
       FROM ${TableNames.caixaMovimentos}
       ${currentCashSessionId == null ? '' : 'WHERE sessao_id = ?'}
-      ORDER BY criado_em DESC, id DESC
+      ORDER BY ${BusinessTime.sqliteOrderTime('criado_em')} DESC, id DESC
       LIMIT 5
     ''', currentCashSessionId == null ? null : [currentCashSessionId]);
 
     return OperationalDashboardSnapshot(
       soldTodayCents: salesRows.first['total'] as int? ?? 0,
-      currentCashCents: cashSessionRows.isEmpty
-          ? 0
-          : cashSessionRows.first['saldo_final_centavos'] as int? ?? 0,
+      todaySalesCount: salesRows.first['quantidade'] as int? ?? 0,
+      hasOpenCashSession: cashStatus == CashSessionStatus.open,
+      cashStatus: cashStatus,
+      cashNeedsLegacyRecovery: needsLegacyRecovery,
+      cashBlindClosure: workspace['blindClosureEnabled'] == true,
+      cashNeedsConfirmation: cash?['aguardando_confirmacao_troco_inicial'] == 1,
+      currentCashCents: cash?['saldo_final_centavos'] as int? ?? 0,
       pendingFiadoCount: pendingFiadoRows.first['quantidade'] as int? ?? 0,
       pendingFiadoCents: pendingFiadoRows.first['total_aberto'] as int? ?? 0,
       activeOperationalOrdersCount:
@@ -88,7 +110,7 @@ class SqliteOperationalDashboardRepository
     return OperationalDashboardRecentMovement(
       label: _movementLabel(type),
       amountCents: row['valor_centavos'] as int? ?? 0,
-      createdAt: DateTime.parse(row['criado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
       direction: _movementDirection(type),
       description: row['descricao'] as String?,
     );

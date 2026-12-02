@@ -1,3 +1,6 @@
+import { confirmedFiadoSnapshot } from '../fiado/confirmed-fiado-balance';
+import { isDeepStrictEqual } from 'node:util';
+import { setInventoryContext } from '../inventory/inventory-context';
 import { Prisma, SyncConflictStatus, SyncEventStatus } from "@prisma/client";
 import { ZodError } from "zod";
 
@@ -64,6 +67,8 @@ type PullSyncEvent = {
 };
 
 type StoredSyncEvent = {
+  originSessionId: string | null;
+  userId: string;
   id: string;
   deviceId: string;
   eventId: string;
@@ -129,6 +134,8 @@ export class SyncEventService {
     const duplicates: PushItemResult[] = [];
     const rejected: RejectedItemResult[] = [];
     const conflicts: RejectedItemResult[] = [];
+    const pending: RejectedItemResult[] = [];
+    const protocolVersion = batch.data.protocolVersion;
 
     for (const rawEvent of batch.data.events) {
       const parsedEvent = syncPushEventSchema.safeParse(rawEvent);
@@ -140,13 +147,15 @@ export class SyncEventService {
       }
 
       const normalizedEvent = this.normalizeEvent(parsedEvent.data);
-      const result = await this.processEvent(context, normalizedEvent);
+      const result = await this.processEvent(context, normalizedEvent, protocolVersion);
       if (result.bucket === "accepted") {
         accepted.push(result.item);
       } else if (result.bucket === "duplicates") {
         duplicates.push(result.item);
       } else if (result.bucket === "conflicts") {
         conflicts.push(result.item);
+      } else if (result.bucket === "pending") {
+        pending.push(result.item);
       } else {
         rejected.push(result.item);
       }
@@ -158,12 +167,15 @@ export class SyncEventService {
 
     return {
       ok: true,
+      protocolVersion,
       currentServerVersion: this.versionService.toDto(currentServerVersion),
       accepted,
       duplicates,
       rejected,
       conflicts,
+      pending,
       summary: {
+        pending: pending.length,
         accepted: accepted.length,
         duplicates: duplicates.length,
         rejected: rejected.length,
@@ -201,6 +213,11 @@ export class SyncEventService {
             ],
           },
         ],
+        AND: [{OR: [
+          {entity: {not: 'fiadoConflictReview'}},
+          {payload: {path: ['sourceDeviceId'], equals: context.device.id},
+            AND: [{payload: {path: ['sourceUserId'], equals: context.user.id}}]},
+        ]}],
         serverVersion: {
           gt: sinceVersion,
         },
@@ -348,7 +365,7 @@ export class SyncEventService {
     };
   }
 
-  private async processEvent(context: AppContext, event: SyncPushEventInput) {
+  private async processEvent(context: AppContext, event: SyncPushEventInput, protocolVersion: number) {
     const duplicate = await prisma.syncEvent.findUnique({
       where: {
         companyId_deviceId_eventId: {
@@ -359,17 +376,9 @@ export class SyncEventService {
       },
     });
 
-    if (duplicate != null) {
-      return {
-        bucket: "duplicates" as const,
-        item: {
-          eventId: duplicate.eventId,
-          entity: duplicate.entity,
-          operation: duplicate.operation,
-          serverVersion: duplicate.serverVersion?.toString() ?? null,
-          entityServerId: duplicate.entityServerId,
-        },
-      };
+    if (duplicate != null && duplicate.status !== SyncEventStatus.FAILED &&
+        !(protocolVersion >= 2 && duplicate.status === SyncEventStatus.PENDING)) {
+      return this.respondToExistingEvent(context, event, duplicate, prisma);
     }
 
     if (!this.policy.isLocalFirstEntity(event.entity)) {
@@ -393,6 +402,23 @@ export class SyncEventService {
 
     try {
       return await prisma.$transaction(async (tx) => {
+        // Serialize retries before checking the event identity again.
+        const eventLock = `${context.company.id}:${context.device.id}:${event.eventId}`;
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventLock}, 0))::text`;
+        const existing = await tx.syncEvent.findUnique({where:{companyId_deviceId_eventId:{companyId:context.company.id,deviceId:context.device.id,eventId:event.eventId}}});
+        if (existing != null) {
+          const previous = await this.respondToExistingEvent(context, event, existing, tx);
+          if ((existing.status !== SyncEventStatus.FAILED &&
+               !(protocolVersion >= 2 && existing.status === SyncEventStatus.PENDING)) ||
+              (previous.bucket === "rejected" && previous.item.code === "SYNC_EVENT_ID_REUSED")) return previous;
+          const outcome = await this.materializeStoredEvent(tx, context, existing);
+          const retried = await tx.syncEvent.findUniqueOrThrow({where:{id:existing.id}});
+          if (outcome === "accepted") return {bucket:"accepted" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
+          if (outcome === "duplicate") return {bucket:"duplicates" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:retried.serverVersion?.toString()??null,entityServerId:retried.entityServerId}};
+          if (outcome === "deferred" && protocolVersion >= 2) return {bucket:"pending" as const,item:{eventId:retried.eventId,entity:retried.entity,operation:retried.operation,serverVersion:null,entityServerId:retried.entityServerId,code:retried.rejectionCode??"SYNC_DEPENDENCY_PENDING",message:retried.rejectionMessage??"Dependencia pendente."}};
+          return this.respondToExistingEvent(context, event, retried, tx);
+        }
+        await setInventoryContext(tx, { actorUserId: context.user.id, actorName: context.user.name, type: event.entity === 'stockDeduction' ? 'SALE_OUT' : 'STOCK_CHANGE', origin: 'sync:' + event.entity, referenceId: event.entityLocalId ?? event.eventId, operationId: event.eventId });
         const materialized =
           (await this.detectStaleLocalSequence(tx, context, event)) ??
           (await this.materializer.materialize({
@@ -405,6 +431,7 @@ export class SyncEventService {
         if (materialized.outcome === "duplicate") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -437,6 +464,7 @@ export class SyncEventService {
         if (materialized.outcome === "rejected") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -472,6 +500,7 @@ export class SyncEventService {
         if (materialized.outcome === "deferred") {
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -489,16 +518,16 @@ export class SyncEventService {
             },
           });
 
-          return {
-            bucket: "accepted" as const,
-            item: {
-              eventId: syncEvent.eventId,
-              entity: syncEvent.entity,
-              operation: syncEvent.operation,
-              serverVersion: null,
-              entityServerId: syncEvent.entityServerId,
-            },
+          const pendingItem = {
+            eventId: syncEvent.eventId, entity: syncEvent.entity, operation: syncEvent.operation,
+            serverVersion: null, entityServerId: syncEvent.entityServerId,
+            code: materialized.code, message: materialized.message,
           };
+          // Protocol 1 clients cannot represent pending: reject safely so they
+          // never consider an unmaterialized event complete.
+          return protocolVersion >= 2
+            ? { bucket: "pending" as const, item: pendingItem }
+            : { bucket: "rejected" as const, item: pendingItem };
         }
 
         if (materialized.outcome === "conflict") {
@@ -508,6 +537,7 @@ export class SyncEventService {
           );
           const syncEvent = await tx.syncEvent.create({
             data: {
+              originSessionId: context.originSessionId,
               companyId: context.company.id,
               deviceId: context.device.id,
               userId: context.user.id,
@@ -580,6 +610,7 @@ export class SyncEventService {
         );
         const syncEvent = await tx.syncEvent.create({
           data: {
+            originSessionId: context.originSessionId,
             companyId: context.company.id,
             deviceId: context.device.id,
             userId: context.user.id,
@@ -624,9 +655,64 @@ export class SyncEventService {
         };
       });
     } catch (error) {
-      const item = await this.failEvent(context, event, error);
-      return { bucket: "rejected" as const, item };
+      return this.failEvent(context, event, error);
     }
+  }
+
+  private async respondToExistingEvent(
+    context: AppContext,
+    event: SyncPushEventInput,
+    duplicate: Prisma.SyncEventGetPayload<{}>,
+    db: Prisma.TransactionClient | typeof prisma,
+  ) {
+      if (duplicate.userId !== context.user.id || duplicate.feature !== event.feature ||
+          duplicate.entity !== event.entity || duplicate.operation !== event.operation ||
+          duplicate.entityLocalId !== (event.entityLocalId ?? null) ||
+          duplicate.occurredAt.getTime() !== new Date(event.occurredAt).getTime() ||
+          !isDeepStrictEqual(duplicate.payload, event.payload)) {
+        return { bucket: "rejected" as const, item: {
+          eventId: event.eventId, entity: event.entity, operation: event.operation,
+          serverVersion: null, entityServerId: null, code: "SYNC_EVENT_ID_REUSED",
+          message: "Identidade de evento reutilizada com dados diferentes.",
+        } };
+      }
+      // Preserve the conflict channel on retries; a stored conflict is not a
+      // successfully materialized duplicate.
+      if (duplicate.status === SyncEventStatus.CONFLICT) {
+        const conflict = await db.syncConflict.findUnique({ where: { syncEventId: duplicate.id } });
+        return { bucket: "conflicts" as const, item: {
+          eventId: duplicate.eventId, entity: duplicate.entity, operation: duplicate.operation,
+          serverVersion: duplicate.serverVersion?.toString() ?? null, entityServerId: duplicate.entityServerId,
+          code: conflict?.code ?? "SYNC_EVENT_NOT_MATERIALIZED",
+          message: conflict?.message ?? "Evento anterior ainda nao foi materializado; requer reconciliacao.",
+        } };
+      }
+      // An event ID is not evidence of successful materialization. In
+      // particular FAILED and PENDING must never be acknowledged as done.
+      if (duplicate.status !== SyncEventStatus.ACCEPTED && duplicate.status !== SyncEventStatus.DUPLICATE) {
+        return {
+          bucket: "rejected" as const,
+          item: {
+            eventId: duplicate.eventId,
+            entity: duplicate.entity,
+            operation: duplicate.operation,
+            serverVersion: duplicate.serverVersion?.toString() ?? null,
+            entityServerId: duplicate.entityServerId,
+            code: duplicate.rejectionCode ?? "SYNC_EVENT_NOT_MATERIALIZED",
+            message: duplicate.rejectionMessage ?? "Evento anterior ainda nao foi materializado; requer reconciliacao.",
+          },
+        };
+      }
+      return {
+        bucket: "duplicates" as const,
+        item: {
+          eventId: duplicate.eventId,
+          entity: duplicate.entity,
+          operation: duplicate.operation,
+          serverVersion: duplicate.serverVersion?.toString() ?? null,
+          entityServerId: duplicate.entityServerId,
+        },
+      };
   }
 
   async reprocessConflict(context: AppContext, conflictId: string) {
@@ -709,6 +795,7 @@ export class SyncEventService {
       where: {
         companyId: context.company.id,
         deviceId: context.device.id,
+        userId: context.user.id,
         entity: "operationalOrderItem",
         status: SyncEventStatus.PENDING,
       },
@@ -738,18 +825,22 @@ export class SyncEventService {
       occurredAt: stored.occurredAt.toISOString(),
       payload,
     };
+    const originalActor = await tx.user.findUnique({ where: { id: stored.userId }, select: { name: true } });
+    await setInventoryContext(tx, { actorUserId: stored.userId, actorName: originalActor?.name, type: stored.entity === 'stockDeduction' ? 'SALE_OUT' : 'STOCK_CHANGE', origin: 'sync:' + stored.entity, referenceId: stored.entityLocalId ?? stored.eventId, operationId: stored.eventId });
     const materialized = await this.materializer.materialize({
       tx,
       context,
       event,
       payload,
       sourceDeviceId: stored.deviceId,
+      sourceSessionId: stored.originSessionId,
     });
 
     if (materialized.outcome === "deferred") {
       await tx.syncEvent.update({
         where: { id: stored.id },
         data: {
+          status: SyncEventStatus.PENDING,
           rejectionCode: materialized.code,
           rejectionMessage: materialized.message,
         },
@@ -945,50 +1036,36 @@ export class SyncEventService {
     };
   }
 
-  private async failEvent(
-    context: AppContext,
-    event: SyncPushEventInput,
-    error: unknown,
-  ): Promise<RejectedItemResult> {
+  private async failEvent(context: AppContext, event: SyncPushEventInput, error: unknown) {
     const details = this.errorDetails(error);
     const message = "Falha inesperada ao materializar evento operacional.";
-    const syncEvent = await prisma.syncEvent.create({
-      data: {
-        companyId: context.company.id,
-        deviceId: context.device.id,
-        userId: context.user.id,
-        eventId: event.eventId,
-        feature: event.feature,
-        entity: event.entity,
-        operation: event.operation,
-        entityLocalId: event.entityLocalId,
-        entityServerId: event.entityServerId,
-        occurredAt: new Date(event.occurredAt),
-        payload: event.payload as Prisma.InputJsonValue,
-        status: SyncEventStatus.FAILED,
-        rejectionCode: "SYNC_MATERIALIZATION_FAILED",
-        rejectionMessage: message,
-      },
+    return prisma.$transaction(async (tx) => {
+      // The failed business transaction has released its lock. Reacquire it
+      // and recheck before persisting the failure and its audit incident.
+      const eventLock = `${context.company.id}:${context.device.id}:${event.eventId}`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventLock}, 0))::text`;
+      const existing = await tx.syncEvent.findUnique({where:{companyId_deviceId_eventId:{companyId:context.company.id,deviceId:context.device.id,eventId:event.eventId}}});
+      if (existing != null) return this.respondToExistingEvent(context, event, existing, tx);
+      const syncEvent = await tx.syncEvent.create({
+        data: {
+          originSessionId: context.originSessionId,
+          companyId: context.company.id, deviceId: context.device.id, userId: context.user.id,
+          eventId: event.eventId, feature: event.feature, entity: event.entity, operation: event.operation,
+          entityLocalId: event.entityLocalId, entityServerId: event.entityServerId,
+          occurredAt: new Date(event.occurredAt), payload: event.payload as Prisma.InputJsonValue,
+          status: SyncEventStatus.FAILED, rejectionCode: "SYNC_MATERIALIZATION_FAILED", rejectionMessage: message,
+        },
+      });
+      await tx.syncIncident.create({data:{
+        companyId: context.company.id, deviceId: context.device.id, userId: context.user.id,
+        syncEventId: syncEvent.id, code: "SYNC_MATERIALIZATION_FAILED", message, severity: "error", details,
+      }});
+      return { bucket: "rejected" as const, item: {
+        eventId: event.eventId, entity: event.entity, operation: event.operation,
+        serverVersion: null, entityServerId: event.entityServerId ?? null,
+        code: "SYNC_MATERIALIZATION_FAILED", message,
+      }};
     });
-
-    await this.createIncident({
-      context,
-      syncEventId: syncEvent.id,
-      code: "SYNC_MATERIALIZATION_FAILED",
-      message,
-      severity: "error",
-      details,
-    });
-
-    return {
-      eventId: event.eventId,
-      entity: event.entity,
-      operation: event.operation,
-      serverVersion: null,
-      entityServerId: event.entityServerId ?? null,
-      code: "SYNC_MATERIALIZATION_FAILED",
-      message,
-    };
   }
 
   private async createRejectedSyncEvent(
@@ -1251,17 +1328,46 @@ export class SyncEventService {
       case "cashSession":
         return this.cashSessionProjection(context.company.id, event);
       case "cashMovement":
+      case "cashExpensePayment":
         return this.cashMovementProjection(context.company.id, event);
       case "operationalOrder":
         return this.operationalOrderProjection(context.company.id, event);
       case "operationalOrderItem":
         return this.operationalOrderItemProjection(context.company.id, event);
       case "sale":
+      case "fiadoNoteRecovery":
+      case "fiadoSaleCancellation":
         return this.saleProjection(context.company.id, event);
+      case "saleCustomerAssignment":
+      case "saleCustomerLock":
+        return this.saleCustomerProjection(context.company.id, event);
       case "saleItem":
         return this.saleItemProjection(context.company.id, event);
       case "payment":
         return this.paymentProjection(context.company.id, event);
+      case "fiadoReceipt":
+        return this.fiadoReceiptProjection(context.company.id, event);
+      case "fiadoDebtAdjustment": {
+        const adjustment = await prisma.financialEvent.findFirst({where: {companyId: context.company.id,
+          id: event.entityServerId!, eventType: 'audited_debt_adjustment'}, include: {sale: {include: {fiadoNotes: true}}}});
+        const note = adjustment?.sale?.fiadoNotes[0];
+        if (!adjustment || !note || !adjustment.saleId || note.companyId !== context.company.id) return null;
+        return {companyId: context.company.id, adjustmentUuid: adjustment.localUuid, noteUuid: note.localUuid,
+          saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+          deltaCents: adjustment.amountCents, occurredAt: adjustment.createdAt.toISOString(),
+          ...await confirmedFiadoSnapshot(prisma, context.company.id, adjustment.saleId, note.originalCents)};
+      }
+      case "fiadoReceiptReversal":
+        return this.fiadoReversalProjection(context.company.id, event);
+      case "fiadoConflictReview": {
+        const review = await prisma.syncConflict.findFirst({where: {
+          id: event.entityServerId!, companyId: context.company.id,
+          userId: context.user.id, deviceId: context.device.id, status: 'RESOLVED', entity: 'fiadoReceipt',
+        }, include: {syncEvent: {select: {eventId: true}}}});
+        const decision = asPayloadRecord(review?.resolution).decision;
+        return review && typeof decision === 'string' ? {companyId: context.company.id,
+          originalEventId: review.syncEvent.eventId, decision} : null;
+      }
       case "receipt":
         return this.receiptProjection(context.company.id, event);
       case "stockReservation":
@@ -1277,15 +1383,60 @@ export class SyncEventService {
     return [
       "cashSession",
       "cashMovement",
+      "cashExpensePayment",
       "operationalOrder",
       "operationalOrderItem",
       "sale",
+      "saleCustomerAssignment",
+      "saleCustomerLock",
       "saleItem",
       "payment",
+      "fiadoNoteRecovery",
+      "fiadoReceipt",
+      "fiadoReceiptReversal",
+      "fiadoDebtAdjustment",
+      "fiadoConflictReview",
+      "fiadoSaleCancellation",
       "receipt",
       "stockReservation",
       "stockDeduction",
     ].includes(entity);
+  }
+
+  private async fiadoReversalProjection(companyId: string, event: PullSyncEvent) {
+    const reversal = await prisma.financialEvent.findFirst({where: {
+      id: event.entityServerId!, companyId, eventType: 'fiado_payment_reversal',
+    }, include: {sale: {include: {fiadoNotes: true}}}});
+    const sale = reversal?.sale;
+    const note = sale?.fiadoNotes[0];
+    const originalPaymentUuid = asPayloadRecord(reversal?.metadata).originalPaymentUuid;
+    if (!reversal || !sale || !note || note.companyId !== companyId || typeof originalPaymentUuid !== 'string') return null;
+    return {companyId, noteUuid: note.localUuid, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+      reversalUuid: reversal.localUuid, originalPaymentUuid, amountCents: -reversal.amountCents,
+      paymentMethod: reversal.paymentType,
+      originalPaymentMethod: asPayloadRecord(reversal.metadata).originalPaymentMethod ?? reversal.paymentType,
+      occurredAt: reversal.createdAt.toISOString(),
+      ...await confirmedFiadoSnapshot(prisma, companyId, sale.id, note.originalCents)};
+  }
+
+  private async fiadoReceiptProjection(companyId: string, event: PullSyncEvent) {
+    const payment = await prisma.fiadoPayment.findFirst({
+      where: { id: event.entityServerId!, companyId },
+      include: { sale: { include: { customer: true, fiadoNotes: true } } },
+    });
+    if (!payment || payment.sale.companyId !== companyId ||
+        !payment.sale.customer || payment.sale.customer.companyId !== companyId) return null;
+    const note = payment.sale.fiadoNotes[0];
+    return {
+      ...(note && payment.sale.status === "active" ? {
+        noteUuid: note.localUuid,
+        ...await confirmedFiadoSnapshot(prisma, companyId, payment.sale.id, note.originalCents),
+      } : {}),
+      companyId, entityServerId: payment.id, paymentUuid: payment.localUuid,
+      saleUuid: payment.sale.fiadoNotes[0]?.saleUuid ?? payment.sale.localUuid, saleServerId: payment.sale.id,
+      customerUuid: payment.sale.customer.localUuid, customerServerId: payment.sale.customer.id,
+      amountCents: payment.amountCents, paymentMethod: payment.paymentMethod,
+      occurredAt: payment.createdAt.toISOString() };
   }
 
   private async cashSessionProjection(companyId: string, event: PullSyncEvent) {
@@ -1460,23 +1611,48 @@ export class SyncEventService {
         id: true,
         localUuid: true,
         status: true,
+        paymentType: true,
+        paymentMethod: true,
+        fiadoNotes: true,
         totalAmountCents: true,
         totalCostCents: true,
         receiptNumber: true,
         cashSessionId: true,
         soldAt: true,
+        canceledAt: true,
         createdAt: true,
+        customerId: true,
+        customerAssignmentRevision: true,
+        sellerUserId: true,
       },
     });
     if (sale == null) {
       return null;
     }
 
+    const note = sale.fiadoNotes[0];
+    const cancellation = note && sale.status === "canceled" ? await prisma.financialEvent.findUnique({
+      where: {companyId_localUuid: {companyId, localUuid: `fiado-cancel:${sale.id}`}},
+      select: {localUuid: true, createdAt: true, eventType: true},
+    }) : null;
+    const centralizedCancellation = cancellation?.eventType === 'fiado_sale_cancellation' ? cancellation : null;
     return {
+      ...(centralizedCancellation ? {fiadoCancellation: {
+        uuid: centralizedCancellation.localUuid, occurredAt: centralizedCancellation.createdAt.toISOString(),
+      }} : {}),
+      companyId, saleType: sale.paymentType, paymentMethod: sale.paymentMethod,
+      ...(note && (sale.status === "active" || centralizedCancellation) ? {fiadoNote: {
+        version: 1, companyId, saleUuid: note.saleUuid, customerUuid: note.customerUuid,
+        localUuid: note.localUuid, openingUuid: note.openingUuid, dueAt: note.dueAt,
+        openedAt: note.openedAt, originalCents: note.originalCents,
+        ...await confirmedFiadoSnapshot(prisma, companyId, sale.id, note.originalCents),
+      }} : {}),
       entityServerId: sale.id,
       id: sale.id,
-      localUuid: sale.localUuid,
+      localUuid: note?.saleUuid ?? sale.localUuid,
+      ...(note ? {materializedSaleUuid:sale.localUuid} : {}),
       status: sale.status,
+      canceledAt: sale.canceledAt?.toISOString() ?? null,
       total: {
         totalAmountCents: sale.totalAmountCents,
         totalCostCents: sale.totalCostCents,
@@ -1485,7 +1661,21 @@ export class SyncEventService {
       cashSessionId: sale.cashSessionId,
       soldAt: sale.soldAt.toISOString(),
       createdAt: sale.createdAt.toISOString(),
+      customerId: sale.customerId,
+      customerAssignmentRevision: sale.customerAssignmentRevision,
+      sellerUserId: sale.sellerUserId,
     };
+  }
+
+  private async saleCustomerProjection(companyId: string, event: PullSyncEvent) {
+    const sale = await prisma.sale.findFirst({ where: { id: event.entityServerId!, companyId },
+      select: { id: true, localUuid: true, customerId: true, customerAssignmentRevision: true,
+        customerAssignmentLocked: true,
+        customer: { select: { id: true, localUuid: true } } } });
+    if (!sale) return null;
+    return { companyId, saleUuid: sale.localUuid, saleServerId: sale.id,
+      customerServerId: sale.customerId, customerUuid: sale.customer?.localUuid ?? null,
+      revision: sale.customerAssignmentRevision, locked: sale.customerAssignmentLocked };
   }
 
   private async saleItemProjection(companyId: string, event: PullSyncEvent) {

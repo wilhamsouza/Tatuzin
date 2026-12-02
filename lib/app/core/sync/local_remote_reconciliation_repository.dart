@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../modules/categorias/data/datasources/categories_remote_datasource.dart';
@@ -1330,8 +1332,8 @@ class LocalRemoteReconciliationRepository
 
     final row = rows.first;
     final localUuid = row['uuid'] as String;
-    final createdAt = DateTime.parse(row['criado_em'] as String);
-    final updatedAt = DateTime.parse(row['atualizado_em'] as String);
+    final createdAt = BusinessTime.parseInstant(row['criado_em'] as String);
+    final updatedAt = BusinessTime.parseInstant(row['atualizado_em'] as String);
     final deletedAt = row['deletado_em'] as String?;
     final metadata = await _syncMetadataRepository.findByLocalId(
       txn,
@@ -1398,8 +1400,8 @@ class LocalRemoteReconciliationRepository
 
     final row = rows.first;
     final localUuid = row['uuid'] as String;
-    final createdAt = DateTime.parse(row['criado_em'] as String);
-    final updatedAt = DateTime.parse(row['atualizado_em'] as String);
+    final createdAt = BusinessTime.parseInstant(row['criado_em'] as String);
+    final updatedAt = BusinessTime.parseInstant(row['atualizado_em'] as String);
     final deletedAt = row['deletado_em'] as String?;
     final metadata = await _syncMetadataRepository.findByLocalId(
       txn,
@@ -1466,8 +1468,8 @@ class LocalRemoteReconciliationRepository
 
     final row = rows.first;
     final localUuid = row['uuid'] as String;
-    final createdAt = DateTime.parse(row['criado_em'] as String);
-    final updatedAt = DateTime.parse(row['atualizado_em'] as String);
+    final createdAt = BusinessTime.parseInstant(row['criado_em'] as String);
+    final updatedAt = BusinessTime.parseInstant(row['atualizado_em'] as String);
     final deletedAt = row['deletado_em'] as String?;
     final metadata = await _syncMetadataRepository.findByLocalId(
       txn,
@@ -1534,8 +1536,8 @@ class LocalRemoteReconciliationRepository
 
     final row = rows.first;
     final localUuid = row['uuid'] as String;
-    final createdAt = DateTime.parse(row['criado_em'] as String);
-    final updatedAt = DateTime.parse(row['atualizado_em'] as String);
+    final createdAt = BusinessTime.parseInstant(row['criado_em'] as String);
+    final updatedAt = BusinessTime.parseInstant(row['atualizado_em'] as String);
     final deletedAt = row['deletado_em'] as String?;
     final metadata = await _syncMetadataRepository.findByLocalId(
       txn,
@@ -1784,26 +1786,26 @@ class LocalRemoteReconciliationRepository
       attemptCount: row['attempt_count'] as int? ?? 0,
       nextRetryAt: row['next_retry_at'] == null
           ? null
-          : DateTime.parse(row['next_retry_at'] as String),
+          : BusinessTime.parseInstant(row['next_retry_at'] as String),
       lastError: row['last_error'] as String?,
       lastErrorType: row['last_error_type'] == null
           ? null
           : syncErrorTypeFromStorage(row['last_error_type'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
       lockedAt: row['locked_at'] == null
           ? null
-          : DateTime.parse(row['locked_at'] as String),
+          : BusinessTime.parseInstant(row['locked_at'] as String),
       lastProcessedAt: row['last_processed_at'] == null
           ? null
-          : DateTime.parse(row['last_processed_at'] as String),
+          : BusinessTime.parseInstant(row['last_processed_at'] as String),
       correlationKey: row['correlation_key'] as String,
       localUpdatedAt: row['local_updated_at'] == null
           ? null
-          : DateTime.parse(row['local_updated_at'] as String),
+          : BusinessTime.parseInstant(row['local_updated_at'] as String),
       remoteUpdatedAt: row['remote_updated_at'] == null
           ? null
-          : DateTime.parse(row['remote_updated_at'] as String),
+          : BusinessTime.parseInstant(row['remote_updated_at'] as String),
       conflictReason: row['conflict_reason'] as String?,
     );
   }
@@ -2266,8 +2268,8 @@ class LocalRemoteReconciliationRepository
     return _RepairFrame(
       localId: row['id'] as int,
       localUuid: row['uuid'] as String,
-      createdAt: DateTime.parse(row['criado_em'] as String),
-      updatedAt: DateTime.parse(row['atualizado_em'] as String),
+      createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+      updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
     );
   }
 }

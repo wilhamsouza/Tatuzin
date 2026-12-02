@@ -1,5 +1,5 @@
 name: tatuzin_owner_web
-description: Painel web read-only do dono da empresa Tatuzin.
+description: Painel de gestão e operação do dono da empresa Tatuzin.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -8,6 +8,8 @@ environment:
   flutter: '>=3.38.0'
 
 dependencies:
+  tatuzin_design_system:
+    path: ../packages/tatuzin_design_system
   flutter:
     sdk: flutter
   flutter_web_plugins:
@@ -17,6 +19,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   http: ^1.5.0
   shared_preferences: ^2.5.3
+  timezone: ^0.11.2
 
 dev_dependencies:
   flutter_test:
@@ -25,3 +28,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: NotoSans
+      fonts:
+        - asset: assets/fonts/NotoSans-Regular.ttf
+        - asset: assets/fonts/NotoSans-Bold.ttf
+          weight: 700

@@ -1,4 +1,9 @@
+import '../../../app/core/utils/business_time.dart';
+
+import '../../../app/core/sync/operational_sync_event.dart';
+import '../../../app/core/sync/sqlite_operational_sync_queue_repository.dart';
 import 'package:sqflite/sqflite.dart';
+import 'cash_workspace_store.dart';
 
 import '../../../app/core/database/table_names.dart';
 import '../../../app/core/errors/app_exceptions.dart';
@@ -10,22 +15,102 @@ import '../../vendas/domain/entities/sale_enums.dart';
 abstract final class CashDatabaseSupport {
   static const String cashEventFeatureKey = 'cash_events';
 
-  static Future<Map<String, Object?>?> getOpenSessionRow(
+  static bool isEmployeeWorkspace(Map<String, dynamic> context) =>
+      context['employeeId'] is String && context['version'] == 3;
+
+  static Future<List<Map<String, Object?>>> _openSessionRows(
     DatabaseExecutor db,
+  ) => db.query(
+    TableNames.caixaSessoes,
+    where:
+        "status = ? AND NOT EXISTS (SELECT 1 FROM configuracoes WHERE chave = 'cash.remote:' || caixa_sessoes.uuid)",
+    whereArgs: [CashSessionStatus.open.dbValue],
+    orderBy: '${BusinessTime.sqliteOrderTime('aberta_em')} DESC, id DESC',
+  );
+
+  static Future<bool> hasOpenLegacySession(DatabaseExecutor db) async {
+    for (final row in await _openSessionRows(db)) {
+      final owner = await CashWorkspaceStore.read(
+        db,
+        'cash.owner:${row['uuid']}',
+      );
+      if (owner['version'] != 3) return true;
+    }
+    return false;
+  }
+
+  static Future<Map<String, Object?>?> getOpenSessionRow(
+    DatabaseExecutor db, {
+    bool includeUnjoined = false,
+  }) async => (await getOpenSessionRows(
+    db,
+    includeUnjoined: includeUnjoined,
+  )).firstOrNull;
+
+  static Future<List<Map<String, Object?>>> getOpenSessionRows(
+    DatabaseExecutor db, {
+    bool includeUnjoined = false,
+  }) async {
+    final context = await CashWorkspaceStore.read(db, 'cash.employee.context');
+    final rows = await _openSessionRows(db);
+    if (isEmployeeWorkspace(context)) {
+      final matching = <Map<String, Object?>>[];
+      for (final row in rows) {
+        final owner = await CashWorkspaceStore.read(
+          db,
+          'cash.owner:${row['uuid']}',
+        );
+        if (owner['employeeId'] == context['employeeId'] &&
+            owner['version'] == 3 &&
+            (includeUnjoined ||
+                (owner['joined'] == true &&
+                    owner['joinedClientInstanceId'] ==
+                        context['clientInstanceId']))) {
+          matching.add(row);
+        }
+      }
+      return matching;
+    }
+    return rows;
+  }
+
+  static Future<void> ensureMovementAllowed(
+    DatabaseExecutor db,
+    int sessionId,
   ) async {
     final rows = await db.query(
       TableNames.caixaSessoes,
-      where: 'status = ?',
-      whereArgs: [CashSessionStatus.open.dbValue],
-      orderBy: 'aberta_em DESC',
+      columns: ['uuid'],
+      where: 'id = ?',
+      whereArgs: [sessionId],
       limit: 1,
     );
-
-    if (rows.isEmpty) {
-      return null;
+    if (rows.isEmpty) throw const ValidationException('Caixa não encontrado.');
+    final uuid = rows.first['uuid'] as String;
+    final context = await CashWorkspaceStore.read(db, 'cash.employee.context');
+    final owner = await CashWorkspaceStore.read(db, 'cash.owner:$uuid');
+    if (owner['version'] == 3 && owner['employeeId'] != context['employeeId']) {
+      throw const ValidationException(
+        'Este caixa pertence a outro funcionário.',
+      );
     }
+    final workspace = await CashWorkspaceStore.read(db, 'cash.workspace:$uuid');
+    if (workspace['status'] == 'PENDING_SYNC' ||
+        workspace['status'] == 'REVIEW_REQUIRED') {
+      throw const ValidationException(
+        'A conferência está pendente. Sincronize e conclua ou revise o fechamento antes de movimentar este caixa.',
+      );
+    }
+  }
 
-    return rows.first;
+  static Future<bool> hasOpenEmployeeCash(DatabaseExecutor db) async {
+    final row = await getOpenSessionRow(db);
+    if (row == null) return false;
+    final owner = await CashWorkspaceStore.read(
+      db,
+      'cash.owner:${row['uuid']}',
+    );
+    return owner['version'] == 3;
   }
 
   static Future<int> requireOpenSessionId(DatabaseExecutor db) async {
@@ -44,7 +129,9 @@ abstract final class CashDatabaseSupport {
       throw ValidationException(message);
     }
 
-    return row['id'] as int;
+    final id = row['id'] as int;
+    await ensureMovementAllowed(db, id);
+    return id;
   }
 
   static Future<int> ensureOpenSession(
@@ -55,12 +142,21 @@ abstract final class CashDatabaseSupport {
   }) async {
     final existingRow = await getOpenSessionRow(db);
     if (existingRow != null) {
-      return existingRow['id'] as int;
+      final id = existingRow['id'] as int;
+      await ensureMovementAllowed(db, id);
+      return id;
+    }
+    final context = await CashWorkspaceStore.read(db, 'cash.employee.context');
+    if (context['employeeId'] is String && context['version'] == 3) {
+      throw const ValidationException(
+        'Conecte-se e abra o caixa do funcionário antes de registrar a movimentação. Um aparelho novo precisa associar o caixa na nuvem.',
+      );
     }
 
-    final openedAtIso = timestamp.toIso8601String();
-    return db.insert(TableNames.caixaSessoes, {
-      'uuid': IdGenerator.next(),
+    final openedAtIso = timestamp.toUtc().toIso8601String();
+    final uuid = IdGenerator.next();
+    final id = await db.insert(TableNames.caixaSessoes, {
+      'uuid': uuid,
       'usuario_id': userId,
       'aberta_em': openedAtIso,
       'fechada_em': null,
@@ -83,6 +179,37 @@ abstract final class CashDatabaseSupport {
           notes ??
           'Sessão aberta automaticamente para registrar movimento financeiro.',
     });
+    final opening = await CashWorkspaceStore.openingPolicy(db, 0);
+    await CashWorkspaceStore.write(db, 'cash.opening:$uuid', opening);
+    await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+      db,
+      event: OperationalSyncEvent(
+        eventId: OperationalSyncEvent.buildEventId(
+          entity: 'cashSession',
+          operation: 'create',
+          localIdentity: uuid,
+        ),
+        feature: 'pdv',
+        entity: 'cashSession',
+        operation: 'create',
+        entityLocalId: uuid,
+        occurredAt: timestamp,
+        payload: {
+          'localId': id,
+          'uuid': uuid,
+          'openedAt': openedAtIso,
+          'closedAt': null,
+          'initialFloatCents': 0,
+          'expectedBalanceCents': 0,
+          'countedBalanceCents': null,
+          'differenceCents': null,
+          'status': 'aberto',
+          'awaitingInitialFloatConfirmation': true,
+          'openingDetails': opening,
+        },
+      ),
+    );
+    return id;
   }
 
   static Future<InsertedCashMovement> insertMovement(
@@ -95,7 +222,10 @@ abstract final class CashDatabaseSupport {
     int? referenceId,
     String? description,
     PaymentMethod? paymentMethod,
+    bool enqueueFiadoMovement = true,
+    Map<String, Object?>? expenseOrigin,
   }) async {
+    await ensureMovementAllowed(db, sessionId);
     final sessionRows = await db.query(
       TableNames.caixaSessoes,
       columns: const ['uuid'],
@@ -108,6 +238,10 @@ abstract final class CashDatabaseSupport {
     }
 
     final sessionUuid = sessionRows.first['uuid'] as String;
+    final cashOwner = expenseOrigin == null
+        ? const <String, dynamic>{}
+        : await CashWorkspaceStore.read(db, 'cash.owner:$sessionUuid');
+    final expenseUsesWorkspace = cashOwner['version'] == 3;
     final uuid = IdGenerator.next();
     final id = await db.insert(TableNames.caixaMovimentos, {
       'uuid': uuid,
@@ -120,8 +254,48 @@ abstract final class CashDatabaseSupport {
         description ?? type.label,
         paymentMethod: paymentMethod,
       ),
-      'criado_em': timestamp.toIso8601String(),
+      'criado_em': timestamp.toUtc().toIso8601String(),
     });
+
+    // These financial writers used to enqueue only legacy sync records. Keep
+    // the movement and its operational event in the caller's transaction.
+    // Sales and manual cash operations enqueue their own events elsewhere.
+    if (enqueueFiadoMovement &&
+            referenceType == 'fiado' &&
+            type == CashMovementType.fiadoReceipt ||
+        referenceType == 'compra' ||
+        referenceType == 'custo') {
+      await SqliteOperationalSyncQueueRepository.enqueueInTransaction(
+        db,
+        event: OperationalSyncEvent(
+          eventId: uuid,
+          feature: 'pdv',
+          entity: expenseUsesWorkspace ? 'cashExpensePayment' : 'cashMovement',
+          operation: 'create',
+          entityLocalId: uuid,
+          occurredAt: timestamp,
+          payload: {
+            'localId': id,
+            'uuid': uuid,
+            'cashSessionLocalId': sessionUuid,
+            'cashSessionUuid': sessionUuid,
+            'cashSessionLocalNumericId': sessionId,
+            'sessionId': sessionId,
+            'type': type.dbValue,
+            'referenceType': referenceType,
+            'referenceId': referenceId,
+            if (expenseOrigin != null) 'expenseOrigin': expenseOrigin,
+            'amountCents': amountCents,
+            'description': PaymentMethodNoteCodec.withPaymentMethod(
+              description ?? type.label,
+              paymentMethod: paymentMethod,
+            ),
+            'paymentMethod': paymentMethod?.dbValue,
+            'createdAt': timestamp.toUtc().toIso8601String(),
+          },
+        ),
+      );
+    }
 
     return InsertedCashMovement(
       id: id,
@@ -333,12 +507,21 @@ abstract final class CashSessionMathSupport {
           }
           break;
         case 'suprimento':
+          if (paymentMethod != null && paymentMethod != PaymentMethod.cash) {
+            break;
+          }
           suppliesCents += amountCents;
           break;
         case 'sangria':
+          if (paymentMethod != null && paymentMethod != PaymentMethod.cash) {
+            break;
+          }
           withdrawalsCents += amountCents.abs();
           break;
         case 'ajuste':
+          if (paymentMethod != null && paymentMethod != PaymentMethod.cash) {
+            break;
+          }
           if (amountCents >= 0) {
             suppliesCents += amountCents;
           } else {

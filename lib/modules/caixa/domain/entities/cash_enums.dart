@@ -1,15 +1,25 @@
-enum CashSessionStatus { open, closed }
+enum CashSessionStatus { open, pendingSync, reviewRequired, closed }
+
+const cashLegacyRecoveryLabel = 'Caixa legado em recuperação';
+const cashLegacyRecoveryMessage =
+    'Existe um caixa antigo aberto neste aparelho. É necessária uma recuperação administrativa antes de abrir outro caixa.';
 
 extension CashSessionStatusX on CashSessionStatus {
-  String get dbValue => this == CashSessionStatus.open ? 'aberto' : 'fechado';
-
-  String get label => this == CashSessionStatus.open ? 'Aberto' : 'Fechado';
-
-  static CashSessionStatus fromDb(String value) {
-    return value == 'fechado'
-        ? CashSessionStatus.closed
-        : CashSessionStatus.open;
-  }
+  String get dbValue => this == CashSessionStatus.closed ? 'fechado' : 'aberto';
+  String get label => switch (this) {
+    CashSessionStatus.open => 'Aberto',
+    CashSessionStatus.pendingSync => 'Fechamento pendente',
+    CashSessionStatus.reviewRequired => 'Revisão necessária',
+    CashSessionStatus.closed => 'Fechado',
+  };
+  static CashSessionStatus fromDb(String value) => switch (value) {
+    'fechado' ||
+    'CLOSED' ||
+    'CLOSED_WITH_PENDING_RECONCILIATION' => CashSessionStatus.closed,
+    'PENDING_SYNC' => CashSessionStatus.pendingSync,
+    'REVIEW_REQUIRED' => CashSessionStatus.reviewRequired,
+    _ => CashSessionStatus.open,
+  };
 }
 
 enum CashMovementType {
@@ -65,6 +75,11 @@ extension CashMovementTypeX on CashMovementType {
       case 'suprimento':
         return CashMovementType.supply;
       case 'ajuste':
+      case 'audited_cash_adjustment':
+      case 'sale_refund':
+      case 'estorno_recebimento_fiado':
+      case 'fiado_conflict_credit':
+      case 'fiado_conflict_credit_reversal':
         return CashMovementType.adjustment;
       case 'cancelamento':
         return CashMovementType.cancellation;

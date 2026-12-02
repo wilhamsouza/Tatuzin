@@ -1,3 +1,4 @@
+import { businessDateKey, businessDayBoundary } from '../../../shared/business-time';
 import type { Prisma } from '@prisma/client';
 
 import { prisma } from '../../../database/prisma';
@@ -7,7 +8,6 @@ import {
   listUtcDaysInclusive,
   nextUtcDay,
   normalizeAnalyticsDateRange,
-  startOfUtcDay,
   type AnalyticsDateRange,
 } from '../analytics-period';
 import type {
@@ -413,7 +413,7 @@ export class AnalyticsSnapshotsService {
       },
     });
 
-    const today = formatUtcDateOnly(startOfUtcDay(new Date()));
+    const today = businessDateKey(new Date());
     const includesToday =
       period.startDateLabel <= today && period.endDateLabel >= today;
     const lastMaterializedAt = summary._max.materializedAt;
@@ -433,15 +433,17 @@ export class AnalyticsSnapshotsService {
   }
 
   private async rebuildRange(companyId: string, period: AnalyticsDateRange) {
-    const endExclusive = nextUtcDay(period.endDate);
+    const nextDay = nextUtcDay(period.endDate);
+    const instantStart = businessDayBoundary(period.startDate);
+    const instantEnd = businessDayBoundary(nextDay);
     const [sales, purchases, cashEvents, financialEvents, fiadoPayments] =
       await Promise.all([
         prisma.sale.findMany({
           where: {
             companyId,
             soldAt: {
-              gte: period.startDate,
-              lt: endExclusive,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
           select: {
@@ -473,7 +475,7 @@ export class AnalyticsSnapshotsService {
             companyId,
             purchasedAt: {
               gte: period.startDate,
-              lt: endExclusive,
+              lt: nextDay,
             },
           },
           select: {
@@ -486,8 +488,8 @@ export class AnalyticsSnapshotsService {
           where: {
             companyId,
             createdAt: {
-              gte: period.startDate,
-              lt: endExclusive,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
           select: {
@@ -500,8 +502,8 @@ export class AnalyticsSnapshotsService {
           where: {
             companyId,
             createdAt: {
-              gte: period.startDate,
-              lt: endExclusive,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
           select: {
@@ -514,8 +516,8 @@ export class AnalyticsSnapshotsService {
           where: {
             companyId,
             createdAt: {
-              gte: period.startDate,
-              lt: endExclusive,
+              gte: instantStart,
+              lt: instantEnd,
             },
           },
           select: {
@@ -549,7 +551,7 @@ export class AnalyticsSnapshotsService {
         continue;
       }
 
-      const dayKey = formatUtcDateOnly(sale.soldAt);
+      const dayKey = businessDateKey(sale.soldAt);
       const daily = dailyAccumulators.get(dayKey);
       if (!daily) {
         continue;
@@ -622,7 +624,7 @@ export class AnalyticsSnapshotsService {
     }
 
     for (const cashEvent of cashEvents) {
-      const daily = dailyAccumulators.get(formatUtcDateOnly(cashEvent.createdAt));
+      const daily = dailyAccumulators.get(businessDateKey(cashEvent.createdAt));
       if (!daily) {
         continue;
       }
@@ -643,7 +645,7 @@ export class AnalyticsSnapshotsService {
 
     for (const financialEvent of financialEvents) {
       const daily = dailyAccumulators.get(
-        formatUtcDateOnly(financialEvent.createdAt),
+        businessDateKey(financialEvent.createdAt),
       );
       if (!daily) {
         continue;
@@ -662,7 +664,7 @@ export class AnalyticsSnapshotsService {
     }
 
     for (const payment of fiadoPayments) {
-      const dayKey = formatUtcDateOnly(payment.createdAt);
+      const dayKey = businessDateKey(payment.createdAt);
       const daily = dailyAccumulators.get(dayKey);
       if (!daily) {
         continue;
@@ -755,7 +757,7 @@ export class AnalyticsSnapshotsService {
         companyId,
         snapshotDate: {
           gte: period.startDate,
-          lt: endExclusive,
+          lt: nextDay,
         },
       };
 

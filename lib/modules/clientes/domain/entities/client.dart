@@ -15,6 +15,7 @@ class Client {
     required this.updatedAt,
     required this.deletedAt,
     this.remoteId,
+    this.centralCheckoutCreditCents,
     this.syncStatus = SyncStatus.localOnly,
     this.lastSyncedAt,
   });
@@ -27,6 +28,7 @@ class Client {
   final String? notes;
   final int debtorBalanceCents;
   final int creditBalanceCents;
+  final int? centralCheckoutCreditCents;
   final bool isActive;
   final DateTime createdAt;
   final DateTime updatedAt;

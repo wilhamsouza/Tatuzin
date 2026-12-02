@@ -449,6 +449,83 @@ class OwnerApiService {
     return OwnerReportsCatalog.fromMap(response);
   }
 
+  Future<List<Map<String, dynamic>>> getFiadoConflicts({
+    required bool resolved,
+  }) async {
+    final response = await _apiClient.getJson(
+      '/app/cash/fiado-conflicts',
+      accessToken: await _readRequiredToken(),
+      queryParameters: {'status': resolved ? 'RESOLVED' : 'OPEN'},
+    );
+    return (response['items'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
+  }
+
+  Future<void> resolveFiadoConflict(
+    String id,
+    Map<String, dynamic> decision,
+  ) async {
+    await _apiClient.postJson(
+      '/app/cash/fiado-conflicts/${Uri.encodeComponent(id)}/resolve',
+      accessToken: await _readRequiredToken(),
+      body: decision,
+    );
+  }
+
+  Future<void> closeCashExceptionally(
+    String uuid,
+    String closureId,
+    Map<String, dynamic> approval,
+  ) async {
+    await _apiClient.postJson(
+      '/app/cash/sessions/${Uri.encodeComponent(uuid)}/closure-requests/${Uri.encodeComponent(closureId)}/close-exceptionally',
+      accessToken: await _readRequiredToken(),
+      body: approval,
+    );
+  }
+
+  Future<Map<String, dynamic>> previewManagedCancellation(String saleId) async {
+    return await _apiClient.getJson(
+          '/app/cash/sales/${Uri.encodeComponent(saleId)}/cancellation',
+          accessToken: await _readRequiredToken(),
+        )
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> cancelManagedSale(
+    String saleId,
+    Map<String, dynamic> input,
+  ) async {
+    return await _apiClient.postJson(
+          '/app/cash/sales/${Uri.encodeComponent(saleId)}/cancel',
+          accessToken: await _readRequiredToken(),
+          body: input,
+        )
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> reviewLegacyCash(
+    String sessionUuid,
+    Map<String, dynamic> input,
+  ) => _writeMap(
+    '/app/cash/legacy-sessions/${Uri.encodeComponent(sessionUuid)}/review',
+    input,
+  );
+
+  Future<OwnerCashWorkspace> getCashWorkspace() async {
+    final response = await _apiClient.getJson(
+      '/owner/reports/cash-workspace',
+      accessToken: await _readRequiredToken(),
+    );
+    if (response is! Map<String, dynamic>) {
+      throw const OwnerApiException(
+        message: 'Não foi possível ler o caixa geral da empresa.',
+      );
+    }
+    return OwnerCashWorkspace.fromMap(response);
+  }
+
   Future<OwnerCashSessionsReport> getCashSessions({
     OwnerCashSessionsQuery query = const OwnerCashSessionsQuery(),
   }) async {
@@ -477,6 +554,22 @@ class OwnerApiService {
     }
     return OwnerCashSessionDetail.fromMap(response);
   }
+
+  Future<void> updateCashPolicy({required bool blindClosureEnabled}) async {
+    await _apiClient.patchJson(
+      '/owner/receipt-settings',
+      accessToken: await _readRequiredToken(),
+      body: {'cashBlindClosureEnabled': blindClosureEnabled},
+    );
+  }
+
+  Future<Map<String, dynamic>> reviewCashDivergence({
+    required String cashSessionId,
+    required Map<String, dynamic> body,
+  }) => _writeMap(
+    '/owner/reports/cash-sessions/${Uri.encodeComponent(cashSessionId)}/divergence-review',
+    body,
+  );
 
   Future<Map<String, dynamic>> registerSaleReturn({
     required String cashSessionId,

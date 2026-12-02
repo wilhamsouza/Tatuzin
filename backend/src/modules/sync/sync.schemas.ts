@@ -42,6 +42,7 @@ const booleanQuery = (defaultValue: boolean) =>
     });
 
 export const syncPushBatchSchema = z.object({
+  protocolVersion: z.number().int().min(1).max(2).default(1),
   lastKnownServerVersion: z.union([z.string(), z.number()]).optional(),
   events: z.array(z.unknown()),
 });

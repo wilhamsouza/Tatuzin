@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/core/database/app_database.dart';
@@ -617,7 +619,9 @@ class ReportFilterController extends Notifier<ReportFilter> {
     if (!_isPeriodAllowed(period)) {
       return;
     }
-    final nextRange = period.resolveRange(reference ?? DateTime.now());
+    final nextRange = period.resolveRange(
+      reference ?? BusinessTime.calendarDay(DateTime.now()),
+    );
     state = state.copyWith(
       start: nextRange.start,
       endExclusive: nextRange.endExclusive,

@@ -1,3 +1,4 @@
+import '../../../app/core/utils/business_time.dart';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -87,13 +88,14 @@ class ReceiptPdfService {
   }
 
   String _buildFileName(CommercialReceipt receipt) {
+    final issuedAt = BusinessTime.inZone(receipt.issuedAt);
     final stamp = [
-      receipt.issuedAt.year.toString().padLeft(4, '0'),
-      receipt.issuedAt.month.toString().padLeft(2, '0'),
-      receipt.issuedAt.day.toString().padLeft(2, '0'),
+      issuedAt.year.toString().padLeft(4, '0'),
+      issuedAt.month.toString().padLeft(2, '0'),
+      issuedAt.day.toString().padLeft(2, '0'),
       '_',
-      receipt.issuedAt.hour.toString().padLeft(2, '0'),
-      receipt.issuedAt.minute.toString().padLeft(2, '0'),
+      issuedAt.hour.toString().padLeft(2, '0'),
+      issuedAt.minute.toString().padLeft(2, '0'),
     ].join();
 
     final normalizedIdentifier = receipt.identifier

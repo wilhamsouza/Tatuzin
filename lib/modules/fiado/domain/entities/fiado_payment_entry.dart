@@ -12,8 +12,10 @@ class FiadoPaymentEntry {
     required this.notes,
     required this.cashMovementId,
     required this.paymentMethod,
+    this.syncStatus,
   });
 
+  final String? syncStatus;
   final int id;
   final String uuid;
   final int fiadoId;

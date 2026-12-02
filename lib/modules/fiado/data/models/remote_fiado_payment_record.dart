@@ -1,3 +1,5 @@
+import '../../../../app/core/utils/business_time.dart';
+
 import '../../../vendas/domain/entities/sale_enums.dart';
 import 'fiado_payment_sync_payload.dart';
 
@@ -23,8 +25,8 @@ class RemoteFiadoPaymentRecord {
         json['paymentMethod'] as String? ?? 'dinheiro',
       ),
       notes: json['notes'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      updatedAt: DateTime.parse(json['updatedAt'] as String),
+      createdAt: BusinessTime.parseInstant(json['createdAt'] as String),
+      updatedAt: BusinessTime.parseInstant(json['updatedAt'] as String),
     );
   }
 

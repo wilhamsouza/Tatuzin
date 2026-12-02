@@ -33,6 +33,7 @@ export class SupportActionRbacService {
 
   async getAdminPermissionKeys(
     actorAdminId: string,
+    companyId?: string,
   ): Promise<SupportActionPermissionKey[]> {
     const rows = await this.client.adminUserPermission.findMany({
       where: {
@@ -50,6 +51,10 @@ export class SupportActionRbacService {
     return [
       ...new Set(
         rows
+          .filter((row) => row.isActive && (
+            (row.scope === "platform" && row.scopeId === "*") ||
+            (companyId != null && row.scope === "company" && row.scopeId === companyId)
+          ))
           .map((row) => row.permissionKey)
           .filter(isSupportActionPermissionKey),
       ),
@@ -66,10 +71,11 @@ export class SupportActionRbacService {
 
   async getSupportActionPermissionContext(
     actorAdminId: string,
+    companyId?: string,
   ): Promise<SupportActionPermissionContext> {
     return {
       actorAdminId,
-      permissionKeys: await this.getAdminPermissionKeys(actorAdminId),
+      permissionKeys: await this.getAdminPermissionKeys(actorAdminId, companyId),
       allowPlatformAdminFallback: false,
     };
   }

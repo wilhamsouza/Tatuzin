@@ -153,5 +153,5 @@ String _dueDateLabel(String? dueDate) {
   if (dueDate == null || dueDate.trim().isEmpty) {
     return 'Sem vencimento informado';
   }
-  return 'Vence em ${OwnerFormatters.date(dueDate)}';
+  return 'Vence em ${OwnerFormatters.calendarDate(dueDate)}';
 }

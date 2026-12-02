@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/auth/admin_providers.dart';
@@ -311,19 +312,19 @@ class _HealthCards extends StatelessWidget {
         title: 'Eventos aceitos',
         value: '${health.events.accepted}',
         icon: Icons.cloud_done_rounded,
-        color: Colors.green.shade700,
+        color: context.appColors.success.base,
       ),
       _MetricCardData(
         title: 'Conflitos abertos',
         value: '${health.openConflictsCount}',
         icon: Icons.merge_type_rounded,
-        color: Colors.orange.shade800,
+        color: context.appColors.warning.base,
       ),
       _MetricCardData(
         title: 'Eventos rejeitados',
         value: '${health.events.rejected}',
         icon: Icons.do_not_disturb_alt_rounded,
-        color: Colors.amber.shade900,
+        color: context.appColors.warning.base,
       ),
       _MetricCardData(
         title: 'Eventos failed',
@@ -1283,9 +1284,9 @@ IconData _healthIcon(String status) {
 Color _healthColor(BuildContext context, String status) {
   switch (status) {
     case 'synced':
-      return Colors.green.shade700;
+      return context.appColors.success.base;
     case 'conflict':
-      return Colors.orange.shade800;
+      return context.appColors.warning.base;
     case 'error':
       return Theme.of(context).colorScheme.error;
     default:

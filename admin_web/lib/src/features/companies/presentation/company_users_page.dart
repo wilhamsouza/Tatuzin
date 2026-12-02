@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -486,9 +487,15 @@ class _PermissionsTab extends StatelessWidget {
                         (permission) => DataRow(
                           cells: [
                             DataCell(Text(permission.key)),
-                            DataCell(_permissionIcon(permission.owner)),
-                            DataCell(_permissionIcon(permission.admin)),
-                            DataCell(_permissionIcon(permission.operator)),
+                            DataCell(
+                              _permissionIcon(context, permission.owner),
+                            ),
+                            DataCell(
+                              _permissionIcon(context, permission.admin),
+                            ),
+                            DataCell(
+                              _permissionIcon(context, permission.operator),
+                            ),
                             DataCell(
                               Text(
                                 permission.description.isEmpty
@@ -822,10 +829,12 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-Widget _permissionIcon(bool allowed) {
+Widget _permissionIcon(BuildContext context, bool allowed) {
   return Icon(
     allowed ? Icons.check_circle_rounded : Icons.remove_circle_outline_rounded,
-    color: allowed ? Colors.green.shade700 : Colors.grey.shade500,
+    color: allowed
+        ? context.appColors.success.base
+        : Theme.of(context).colorScheme.onSurfaceVariant,
   );
 }
 
@@ -1274,7 +1283,7 @@ void _showAccessActionDialog(
                     const SizedBox(height: 12),
                     Text(
                       errorMessage!,
-                      style: const TextStyle(color: Colors.red),
+                      style: TextStyle(color: context.appColors.danger.base),
                     ),
                   ],
                 ],

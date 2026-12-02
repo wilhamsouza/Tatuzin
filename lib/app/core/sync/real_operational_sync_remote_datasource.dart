@@ -23,13 +23,20 @@ class RealOperationalSyncRemoteDataSource
     final response = await _apiClient.postJson(
       '/sync/push',
       body: <String, dynamic>{
+        'protocolVersion': 2,
         if (lastKnownServerVersion != null)
           'lastKnownServerVersion': lastKnownServerVersion,
         'events': events.map((event) => event.toJson()).toList(),
       },
       options: await _authorizedOptions(),
     );
-    return OperationalSyncPushResponse.fromJson(response.data);
+    final result = OperationalSyncPushResponse.fromJson(response.data);
+    if (result.protocolVersion != 2) {
+      throw const ValidationException(
+        'O servidor precisa ser atualizado antes de confirmar a sincronização financeira.',
+      );
+    }
+    return result;
   }
 
   @override

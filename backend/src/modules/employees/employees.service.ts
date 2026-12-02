@@ -10,6 +10,7 @@ import { toPaginationParams } from "../../shared/http/pagination";
 import { EmployeeContextService } from "./employee-context.service";
 import {
   effectivePermissionsForEmployee,
+  FINANCIAL_ADJUSTMENT_PERMISSIONS,
   normalizeEmployeeRole,
   normalizeEmployeeStatus,
   parseStoredPermissions,
@@ -82,6 +83,7 @@ export class EmployeesService {
 
   async create(context: AppContext, input: EmployeeCreateInput) {
     this.assertNotOwnerRole(input.role);
+    this.assertFinancialPermissionOwner(context, input.permissions);
     this.assertPermissionsAllowedForRole(input.role, input.permissions);
     const email = normalizeEmail(input.email);
     if (input.status === "INVITED" && email == null) {
@@ -125,7 +127,7 @@ export class EmployeesService {
       context.company.id,
       employeeId,
     );
-    this.assertMutableEmployee(existing);
+    this.assertMutableEmployee(context, existing);
     if (input.role != null) {
       this.assertNotOwnerRole(input.role);
     }
@@ -142,6 +144,7 @@ export class EmployeesService {
       input.permissions === undefined
         ? parseStoredPermissions(existing.permissions)
         : input.permissions;
+    this.assertFinancialPermissionOwner(context, nextPermissions);
     this.assertPermissionsAllowedForRole(nextRole, nextPermissions);
     if (email !== undefined) {
       await this.ensureEmailAvailable(
@@ -212,7 +215,7 @@ export class EmployeesService {
       context.company.id,
       employeeId,
     );
-    this.assertMutableEmployee(existing);
+    this.assertMutableEmployee(context, existing);
 
     if (existing.status === "DISABLED") {
       return this.toDto(existing);
@@ -235,7 +238,7 @@ export class EmployeesService {
       context.company.id,
       employeeId,
     );
-    this.assertMutableEmployee(existing);
+    this.assertMutableEmployee(context, existing);
     if (existing.emailNormalized == null) {
       throw new AppError(
         "E-mail obrigatorio para convidar funcionario.",
@@ -278,7 +281,7 @@ export class EmployeesService {
       context.company.id,
       employeeId,
     );
-    this.assertMutableEmployee(existing);
+    this.assertMutableEmployee(context, existing);
 
     if (existing.status === "DISABLED") {
       throw new AppError(
@@ -301,6 +304,15 @@ export class EmployeesService {
     const expiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
 
     const employee = await prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw`SELECT id FROM "EmployeeProfile"
+        WHERE id = ${employeeId} AND "companyId" = ${context.company.id} FOR UPDATE`;
+      const current = await transaction.employeeProfile.findFirstOrThrow({
+        where: { id: employeeId, companyId: context.company.id },
+      });
+      this.assertMutableEmployee(context, current);
+      if (current.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+        throw new AppError("Cadastro mudou. Recarregue antes de redefinir a senha.", 409, "EMPLOYEE_CHANGED");
+      }
       let userId = existing.userId;
       let membershipId = existing.membershipId;
 
@@ -479,7 +491,7 @@ export class EmployeesService {
       context.company.id,
       employeeId,
     );
-    this.assertMutableEmployee(existing);
+    this.assertMutableEmployee(context, existing);
 
     if (!this.countsTowardLimit(existing.role, existing.status)) {
       await this.ensureEmployeeLimitAvailable(context);
@@ -559,7 +571,22 @@ export class EmployeesService {
     }
   }
 
-  private assertMutableEmployee(employee: EmployeeProfile) {
+  private assertFinancialPermissionOwner(
+    context: AppContext,
+    permissions: readonly string[] | null | undefined,
+  ) {
+    if (context.membership.role !== "OWNER" &&
+        FINANCIAL_ADJUSTMENT_PERMISSIONS.some((permission) => permissions?.includes(permission))) {
+      throw new AppError(
+        "Somente o proprietário pode gerir permissões de ajuste financeiro.",
+        403,
+        "EMPLOYEE_FINANCIAL_PERMISSION_FORBIDDEN",
+      );
+    }
+  }
+
+  private assertMutableEmployee(context: AppContext, employee: EmployeeProfile) {
+    this.assertFinancialPermissionOwner(context, parseStoredPermissions(employee.permissions));
     if (employee.role === "OWNER") {
       throw new AppError(
         "OWNER nao pode ser alterado por este endpoint.",

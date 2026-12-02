@@ -1,5 +1,8 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
+import '../../clientes/data/central_checkout_credit.dart';
 import '../../../app/core/app_context/app_operational_context.dart';
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
@@ -189,6 +192,7 @@ class SqliteSaleRepository implements SaleRepository {
         throw const ValidationException('Esta venda ja foi cancelada.');
       }
 
+      await _requireLocalCancellationContract(txn, saleRow['uuid'] as String);
       final soldItems = await txn.query(
         TableNames.itensVenda,
         where: 'venda_id = ?',
@@ -196,7 +200,7 @@ class SqliteSaleRepository implements SaleRepository {
       );
 
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final affectedSupplyIds =
           await SupplyInventorySupport.reverseSaleConsumption(
             txn,
@@ -306,23 +310,59 @@ class SqliteSaleRepository implements SaleRepository {
         int? cashMovementId;
 
         if (totalPaidCents > 0) {
-          final cashMovement =
-              await SaleCashEffectsSupport.registerFiadoReceiptRefund(
-                txn,
-                timestamp: now,
-                userId: _operationalContext.currentLocalUserId,
-                fiadoId: fiadoId,
-                amountCents: totalPaidCents,
-                receiptNumber: receiptNumber,
-                reason: reason,
-              );
-          cashMovementId = cashMovement.id;
-          await _registerCashMovementForSync(
-            txn,
-            movementId: cashMovement.id,
-            movementUuid: cashMovement.uuid,
-            createdAt: now,
+          final receipts = await txn.rawQuery(
+            'SELECT l.valor_centavos, l.observacao, m.descricao AS movement_description '
+            'FROM ${TableNames.fiadoLancamentos} l '
+            'LEFT JOIN ${TableNames.caixaMovimentos} m ON m.id = l.caixa_movimento_id '
+            "WHERE l.fiado_id = ? AND l.tipo_lancamento = 'pagamento'",
+            [fiadoId],
           );
+          final byMethod = <PaymentMethod, int>{};
+          for (final receipt in receipts) {
+            final method =
+                PaymentMethodNoteCodec.parse(
+                  receipt['observacao'] as String?,
+                ) ??
+                PaymentMethodNoteCodec.parse(
+                  receipt['movement_description'] as String?,
+                );
+            if (method == null || !method.isImmediateReceipt) {
+              throw const ValidationException(
+                'Um recebimento antigo não informa a forma de pagamento. Confira os recebimentos antes de estornar esta venda.',
+              );
+            }
+            byMethod.update(
+              method,
+              (value) => value + (receipt['valor_centavos'] as int),
+              ifAbsent: () => receipt['valor_centavos'] as int,
+            );
+          }
+          if (byMethod.values.fold<int>(0, (sum, value) => sum + value) !=
+              totalPaidCents) {
+            throw const ValidationException(
+              'Os recebimentos desta venda precisam de conferência antes do estorno.',
+            );
+          }
+          for (final receipt in byMethod.entries) {
+            final cashMovement =
+                await SaleCashEffectsSupport.registerFiadoReceiptRefund(
+                  txn,
+                  timestamp: now,
+                  userId: _operationalContext.currentLocalUserId,
+                  fiadoId: fiadoId,
+                  amountCents: receipt.value,
+                  receiptNumber: receiptNumber,
+                  reason: reason,
+                  paymentMethod: receipt.key,
+                );
+            cashMovementId ??= cashMovement.id;
+            await _registerCashMovementForSync(
+              txn,
+              movementId: cashMovement.id,
+              movementUuid: cashMovement.uuid,
+              createdAt: now,
+            );
+          }
         }
 
         if (fiadoId != null) {
@@ -383,7 +423,7 @@ class SqliteSaleRepository implements SaleRepository {
           featureKey: featureKey,
           localId: saleId,
           localUuid: saleRow['uuid'] as String,
-          createdAt: DateTime.parse(saleRow['data_venda'] as String),
+          createdAt: BusinessTime.parseInstant(saleRow['data_venda'] as String),
           updatedAt: now,
         );
         await _syncQueueRepository.enqueueMutation(
@@ -407,6 +447,29 @@ class SqliteSaleRepository implements SaleRepository {
     });
   }
 
+  Future<void> _requireLocalCancellationContract(
+    DatabaseExecutor db,
+    String saleUuid,
+  ) async {
+    if (!_operationalContext.hasRemoteSession) return;
+    final rows = await db.rawQuery(
+      'SELECT 1 FROM ${TableNames.syncRegistros} '
+      "WHERE feature_key='sales' AND local_uuid=? AND remote_id IS NOT NULL "
+      'UNION ALL SELECT 1 FROM ${TableNames.operationalSyncEvents} e '
+      "WHERE e.entity='sale' AND e.entity_local_id=? AND ("
+      "json_extract(e.payload_json, '\$.creditLedger.version')=1 OR "
+      "EXISTS (SELECT 1 FROM ${TableNames.configuracoes} c WHERE "
+      "c.chave='cash.owner:' || json_extract(e.payload_json, '\$.cashSessionUuid') "
+      "AND json_extract(c.valor_json, '\$.version')=3))",
+      [saleUuid, saleUuid],
+    );
+    if (rows.isNotEmpty) {
+      throw const ValidationException(
+        'Conclua o cancelamento no painel do proprietário com a conferência da devolução e do estoque.',
+      );
+    }
+  }
+
   Future<CompletedSale> _completeSale(
     DatabaseExecutor txn, {
     required CheckoutInput input,
@@ -417,7 +480,7 @@ class SqliteSaleRepository implements SaleRepository {
     String? inventoryNotes,
   }) async {
     final now = DateTime.now();
-    final nowIso = now.toIso8601String();
+    final nowIso = now.toUtc().toIso8601String();
     final totalCents = input.itemsTotalCents;
     final finalCents = input.finalTotalCents;
     final creditUsedCents = input.customerCreditUsedCents;
@@ -432,6 +495,20 @@ class SqliteSaleRepository implements SaleRepository {
 
     if (input.clientId != null) {
       await SaleValidationSupport.ensureClientExists(txn, input.clientId!);
+    }
+    final usesCentralCredit =
+        _operationalContext.currentRemoteCompanyId != null &&
+        (creditUsedCents > 0 || creditGeneratedCents > 0);
+    if (usesCentralCredit) {
+      final available = await CentralCheckoutCredit.available(
+        txn,
+        input.clientId!,
+      );
+      if (available == null || available < creditUsedCents) {
+        throw const ValidationException(
+          'Confira o haver central disponível antes de finalizar a venda.',
+        );
+      }
     }
 
     if (input.operationalOrderId != null) {
@@ -466,6 +543,7 @@ class SqliteSaleRepository implements SaleRepository {
       'numero_cupom': receiptNumber,
       'data_venda': nowIso,
       'usuario_id': _operationalContext.currentLocalUserId,
+      'seller_remote_user_id': _operationalContext.currentRemoteUserId,
       'observacao': SaleValidationSupport.cleanNullable(input.notes),
       'cancelada_em': null,
       'venda_origem_id': null,
@@ -504,12 +582,13 @@ class SqliteSaleRepository implements SaleRepository {
     );
 
     int? fiadoId;
+    Map<String, dynamic>? fiadoNote;
     int? paymentMovementId;
     String? paymentMovementUuid;
     int? paymentMovementSessionId;
     String? paymentMovementSessionUuid;
     if (saleType == SaleType.cash) {
-      if (creditUsedCents > 0) {
+      if (creditUsedCents > 0 && !usesCentralCredit) {
         await CustomerCreditDatabaseSupport.applyCreditToSale(
           txn,
           customerId: input.clientId!,
@@ -535,6 +614,7 @@ class SqliteSaleRepository implements SaleRepository {
           movementId: cashMovement.id,
           movementUuid: cashMovement.uuid,
           createdAt: now,
+          enqueueOperational: false,
         );
         paymentMovementId = cashMovement.id;
         paymentMovementUuid = cashMovement.uuid;
@@ -542,7 +622,7 @@ class SqliteSaleRepository implements SaleRepository {
         paymentMovementSessionUuid = cashMovement.sessionUuid;
       }
 
-      if (creditGeneratedCents > 0) {
+      if (creditGeneratedCents > 0 && !usesCentralCredit) {
         await CustomerCreditDatabaseSupport.createCreditFromOverpayment(
           txn,
           customerId: input.clientId!,
@@ -555,13 +635,24 @@ class SqliteSaleRepository implements SaleRepository {
       }
     } else {
       final fiadoUuid = IdGenerator.next();
+      final openingUuid = IdGenerator.next();
+      fiadoNote = {
+        'version': 1,
+        'companyId': _operationalContext.currentRemoteCompanyId,
+        'saleUuid': saleUuid,
+        'localUuid': fiadoUuid,
+        'openingUuid': openingUuid,
+        'originalCents': finalCents,
+        'dueAt': BusinessTime.dateOnlyOnWire(input.dueDate!),
+        'openedAt': nowIso,
+      };
       fiadoId = await txn.insert(TableNames.fiado, {
         'uuid': fiadoUuid,
         'venda_id': saleId,
         'cliente_id': input.clientId,
         'valor_original_centavos': finalCents,
         'valor_aberto_centavos': finalCents,
-        'vencimento': input.dueDate!.toIso8601String(),
+        'vencimento': BusinessTime.dateOnly(input.dueDate!),
         'status': 'pendente',
         'criado_em': nowIso,
         'atualizado_em': nowIso,
@@ -569,7 +660,7 @@ class SqliteSaleRepository implements SaleRepository {
       });
 
       await txn.insert(TableNames.fiadoLancamentos, {
-        'uuid': IdGenerator.next(),
+        'uuid': openingUuid,
         'fiado_id': fiadoId,
         'cliente_id': input.clientId,
         'tipo_lancamento': 'abertura',
@@ -618,12 +709,21 @@ class SqliteSaleRepository implements SaleRepository {
       saleType: saleType,
       finalCents: finalCents,
       occurredAt: now,
+      fiadoNote: fiadoNote,
       stockChanges: stockChanges,
       paymentMovementId: paymentMovementId,
       paymentMovementUuid: paymentMovementUuid,
       paymentMovementSessionId: paymentMovementSessionId,
       paymentMovementSessionUuid: paymentMovementSessionUuid,
     );
+    if (paymentMovementId != null && paymentMovementUuid != null) {
+      await _registerOperationalCashMovementEvent(
+        txn,
+        movementId: paymentMovementId,
+        movementUuid: paymentMovementUuid,
+        createdAt: now,
+      );
+    }
 
     return CompletedSale(
       saleId: saleId,
@@ -648,6 +748,7 @@ class SqliteSaleRepository implements SaleRepository {
     required SaleType saleType,
     required int finalCents,
     required DateTime occurredAt,
+    required Map<String, dynamic>? fiadoNote,
     required Iterable<InventoryBalanceMutation> stockChanges,
     required int? paymentMovementId,
     required String? paymentMovementUuid,
@@ -674,6 +775,13 @@ class SqliteSaleRepository implements SaleRepository {
             ),
         };
 
+    final customerRows = input.clientId == null
+        ? <Map<String, Object?>>[]
+        : await txn.rawQuery(
+            'SELECT c.*, s.remote_id FROM ${TableNames.clientes} c LEFT JOIN ${TableNames.syncRegistros} s ON s.feature_key = ? AND s.local_id = c.id WHERE c.id = ? LIMIT 1',
+            [SyncFeatureKeys.customers, input.clientId],
+          );
+    final customer = customerRows.isEmpty ? null : customerRows.first;
     await queue.enqueue(
       txn,
       event: OperationalSyncEvent(
@@ -697,9 +805,13 @@ class SqliteSaleRepository implements SaleRepository {
           if (paymentMovementSessionId != null)
             'cashSessionLocalNumericId': paymentMovementSessionId,
           'receiptNumber': receiptNumber,
+          if (fiadoNote != null)
+            'fiadoNote': {...fiadoNote, 'customerUuid': customer?['uuid']},
           'saleType': saleType.dbValue,
           'paymentMethod': input.paymentMethod.dbValue,
           'clientId': input.clientId,
+          'customerServerId': customer?['remote_id'],
+          'customerUuid': customer?['uuid'],
           'operationalOrderId': input.operationalOrderId,
           'subtotalCents': input.itemsTotalCents,
           'itemsTotalCents': input.itemsTotalCents,
@@ -710,7 +822,16 @@ class SqliteSaleRepository implements SaleRepository {
           'creditUsedCents': input.customerCreditUsedCents,
           'creditGeneratedCents': input.changeLeftAsCreditCents,
           'immediateReceivedCents': input.immediateReceivedCents,
-          'soldAt': occurredAt.toIso8601String(),
+          if (_operationalContext.currentRemoteCompanyId != null &&
+              (input.customerCreditUsedCents > 0 ||
+                  input.changeLeftAsCreditCents > 0))
+            'creditLedger': {
+              'version': 1,
+              'generationAuthorized': input.changeLeftAsCreditCents > 0,
+              if (paymentMovementUuid != null)
+                'paymentUuid': paymentMovementUuid,
+            },
+          'soldAt': occurredAt.toUtc().toIso8601String(),
           'notes': SaleValidationSupport.cleanNullable(input.notes),
         },
       ),
@@ -783,11 +904,8 @@ class SqliteSaleRepository implements SaleRepository {
       await queue.enqueue(
         txn,
         event: OperationalSyncEvent(
-          eventId: OperationalSyncEvent.buildEventId(
-            entity: 'payment',
-            operation: 'create',
-            localIdentity: paymentMovementUuid,
-          ),
+          // The movement UUID is the stable identity of this payment on the server.
+          eventId: paymentMovementUuid,
           feature: 'pdv',
           entity: 'payment',
           operation: 'create',
@@ -801,7 +919,7 @@ class SqliteSaleRepository implements SaleRepository {
             'receiptNumber': receiptNumber,
             'paymentMethod': input.paymentMethod.dbValue,
             'amountCents': input.immediateReceivedCents,
-            'occurredAt': occurredAt.toIso8601String(),
+            'occurredAt': occurredAt.toUtc().toIso8601String(),
           },
         ),
       );
@@ -840,6 +958,10 @@ class SqliteSaleRepository implements SaleRepository {
           payload: <String, dynamic>{
             'saleLocalId': saleId,
             'saleUuid': saleUuid,
+            if (_operationalContext.currentRemoteCompanyId != null &&
+                (input.customerCreditUsedCents > 0 ||
+                    input.changeLeftAsCreditCents > 0))
+              'requiresAcceptedSale': true,
             'productId': productIdentity.productRemoteId,
             'productServerId': productIdentity.productRemoteId,
             'productLocalId': change.productId,
@@ -849,7 +971,7 @@ class SqliteSaleRepository implements SaleRepository {
             'quantityDeltaMil': change.quantityDeltaMil,
             'stockBeforeMil': change.stockBeforeMil,
             'stockAfterMil': change.stockAfterMil,
-            'occurredAt': occurredAt.toIso8601String(),
+            'occurredAt': occurredAt.toUtc().toIso8601String(),
           },
         ),
       );
@@ -1123,6 +1245,7 @@ class SqliteSaleRepository implements SaleRepository {
     required int movementId,
     required String movementUuid,
     required DateTime createdAt,
+    bool enqueueOperational = true,
   }) async {
     await _syncStateSupport.registerCashEventForSync(
       txn,
@@ -1130,12 +1253,14 @@ class SqliteSaleRepository implements SaleRepository {
       movementUuid: movementUuid,
       createdAt: createdAt,
     );
-    await _registerOperationalCashMovementEvent(
-      txn,
-      movementId: movementId,
-      movementUuid: movementUuid,
-      createdAt: createdAt,
-    );
+    if (enqueueOperational) {
+      await _registerOperationalCashMovementEvent(
+        txn,
+        movementId: movementId,
+        movementUuid: movementUuid,
+        createdAt: createdAt,
+      );
+    }
   }
 
   String _productIdentityKey(int productId, int? productVariantId) {

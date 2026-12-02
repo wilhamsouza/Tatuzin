@@ -1,3 +1,6 @@
+import '../../../app/core/utils/business_time.dart';
+
+import '../../caixa/data/cash_database_support.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/app_context/app_operational_context.dart';
@@ -61,15 +64,17 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         input,
       );
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final purchaseUuid = IdGenerator.next();
       final purchaseId = await txn.insert(TableNames.compras, {
         'uuid': purchaseUuid,
         'fornecedor_id': input.supplierId,
         'numero_documento': _cleanNullable(input.documentNumber),
         'observacao': _cleanNullable(input.notes),
-        'data_compra': input.purchasedAt.toIso8601String(),
-        'data_vencimento': input.dueDate?.toIso8601String(),
+        'data_compra': BusinessTime.dateOnly(input.purchasedAt),
+        'data_vencimento': input.dueDate == null
+            ? null
+            : BusinessTime.dateOnly(input.dueDate!),
         'forma_pagamento': input.paymentMethod?.dbValue,
         'status': prepared.status.dbValue,
         'subtotal_centavos': prepared.subtotalCents,
@@ -194,7 +199,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         input,
       );
       final now = DateTime.now();
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       final affectedSupplyIds = <int>{
         ..._collectSupplyIds(previousItems),
         ..._collectSupplyIds(prepared.items),
@@ -219,8 +224,10 @@ class SqlitePurchaseRepository implements PurchaseRepository {
           'fornecedor_id': input.supplierId,
           'numero_documento': _cleanNullable(input.documentNumber),
           'observacao': _cleanNullable(input.notes),
-          'data_compra': input.purchasedAt.toIso8601String(),
-          'data_vencimento': input.dueDate?.toIso8601String(),
+          'data_compra': BusinessTime.dateOnly(input.purchasedAt),
+          'data_vencimento': input.dueDate == null
+              ? null
+              : BusinessTime.dateOnly(input.dueDate!),
           'forma_pagamento': input.paymentMethod?.dbValue,
           'status': prepared.status.dbValue,
           'subtotal_centavos': prepared.subtotalCents,
@@ -293,7 +300,9 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         txn,
         purchaseId: id,
         purchaseUuid: purchaseRow['uuid'] as String,
-        createdAt: DateTime.parse(purchaseRow['criado_em'] as String),
+        createdAt: BusinessTime.parseInstant(
+          purchaseRow['criado_em'] as String,
+        ),
         updatedAt: now,
       );
     });
@@ -326,7 +335,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         occurredAt: now,
       );
 
-      final nowIso = now.toIso8601String();
+      final nowIso = now.toUtc().toIso8601String();
       await SupplyInventorySupport.cancelPurchaseEntries(
         txn,
         purchaseUuid: purchaseRow['uuid'] as String,
@@ -361,7 +370,9 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         txn,
         purchaseId: purchaseId,
         purchaseUuid: purchaseRow['uuid'] as String,
-        createdAt: DateTime.parse(purchaseRow['criado_em'] as String),
+        createdAt: BusinessTime.parseInstant(
+          purchaseRow['criado_em'] as String,
+        ),
         updatedAt: now,
       );
     });
@@ -448,9 +459,11 @@ class SqlitePurchaseRepository implements PurchaseRepository {
             paidAmountCents: nextPaid,
             dueDate: purchaseRow['data_vencimento'] == null
                 ? null
-                : DateTime.parse(purchaseRow['data_vencimento'] as String),
+                : BusinessTime.parseDateOnly(
+                    purchaseRow['data_vencimento'] as String,
+                  ),
           ).dbValue,
-          'atualizado_em': now.toIso8601String(),
+          'atualizado_em': now.toUtc().toIso8601String(),
         },
         where: 'id = ?',
         whereArgs: [input.purchaseId],
@@ -460,7 +473,9 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         txn,
         purchaseId: input.purchaseId,
         purchaseUuid: purchaseRow['uuid'] as String,
-        createdAt: DateTime.parse(purchaseRow['criado_em'] as String),
+        createdAt: BusinessTime.parseInstant(
+          purchaseRow['criado_em'] as String,
+        ),
         updatedAt: now,
       );
     });
@@ -592,8 +607,10 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         'fornecedor_id': supplierLocalId,
         'numero_documento': _cleanNullable(remote.documentNumber),
         'observacao': _cleanNullable(remote.notes),
-        'data_compra': remote.purchasedAt.toIso8601String(),
-        'data_vencimento': remote.dueDate?.toIso8601String(),
+        'data_compra': BusinessTime.dateOnly(remote.purchasedAt),
+        'data_vencimento': remote.dueDate == null
+            ? null
+            : BusinessTime.dateOnly(remote.dueDate!),
         'forma_pagamento': remote.paymentMethod?.dbValue,
         'status': remote.status.dbValue,
         'subtotal_centavos': remote.subtotalCents,
@@ -603,9 +620,9 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         'valor_final_centavos': remote.finalAmountCents,
         'valor_pago_centavos': remote.paidAmountCents,
         'valor_pendente_centavos': remote.pendingAmountCents,
-        'cancelada_em': remote.canceledAt?.toIso8601String(),
-        'criado_em': remote.createdAt.toIso8601String(),
-        'atualizado_em': remote.updatedAt.toIso8601String(),
+        'cancelada_em': remote.canceledAt?.toUtc().toIso8601String(),
+        'criado_em': remote.createdAt.toUtc().toIso8601String(),
+        'atualizado_em': remote.updatedAt.toUtc().toIso8601String(),
       });
 
       for (final item in remote.items) {
@@ -647,7 +664,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
           'compra_id': purchaseId,
           'valor_centavos': payment.amountCents,
           'forma_pagamento': payment.paymentMethod.dbValue,
-          'data_hora': payment.paidAt.toIso8601String(),
+          'data_hora': payment.paidAt.toUtc().toIso8601String(),
           'observacao': _cleanNullable(payment.notes),
           'caixa_movimento_id': null,
         });
@@ -779,12 +796,15 @@ class SqlitePurchaseRepository implements PurchaseRepository {
           txn,
           purchaseId: row['id'] as int,
           purchaseUuid: row['uuid'] as String,
-          createdAt: DateTime.parse(row['criado_em'] as String),
-          updatedAt: DateTime.parse(row['atualizado_em'] as String),
+          createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+          updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
         );
       }
     });
   }
+
+  Future<bool> hasOpenEmployeeCash() async =>
+      CashDatabaseSupport.hasOpenEmployeeCash(await _appDatabase.database);
 
   Future<PurchaseSyncPayload?> findPurchaseForSync(int purchaseId) async {
     final database = await _appDatabase.database;
@@ -848,6 +868,71 @@ class SqlitePurchaseRepository implements PurchaseRepository {
         return;
       }
 
+      final confirmedAmount = remote.payments.fold<int>(
+        0,
+        (sum, payment) => sum + payment.amountCents,
+      );
+      if (purchase.finalAmountCents == remote.finalAmountCents &&
+          confirmedAmount == remote.paidAmountCents) {
+        final locals = await txn.rawQuery(
+          'SELECT p.*, e.status AS upload_status FROM ${TableNames.compraPagamentos} p '
+          'LEFT JOIN ${TableNames.caixaMovimentos} m ON m.id=p.caixa_movimento_id '
+          "LEFT JOIN ${TableNames.operationalSyncEvents} e ON e.entity='cashExpensePayment' AND e.entity_local_id=m.uuid "
+          'WHERE p.compra_id=?',
+          [purchase.purchaseId],
+        );
+        final byUuid = {for (final payment in locals) payment['uuid']: payment};
+        final confirmed = <String>{};
+        for (final payment in remote.payments) {
+          final local = byUuid[payment.localUuid];
+          if (local != null &&
+              (local['valor_centavos'] != payment.amountCents ||
+                  local['forma_pagamento'] != payment.paymentMethod.dbValue)) {
+            return;
+          }
+          confirmed.add(payment.localUuid);
+        }
+        for (final payment in remote.payments.where(
+          (entry) => !byUuid.containsKey(entry.localUuid),
+        )) {
+          await txn.insert(TableNames.compraPagamentos, {
+            'uuid': payment.localUuid,
+            'compra_id': purchase.purchaseId,
+            'valor_centavos': payment.amountCents,
+            'forma_pagamento': payment.paymentMethod.dbValue,
+            'data_hora': payment.paidAt.toUtc().toIso8601String(),
+            'observacao': _cleanNullable(payment.notes),
+            'caixa_movimento_id': null,
+          });
+        }
+        final awaiting = locals
+            .where(
+              (row) =>
+                  !confirmed.contains(row['uuid']) &&
+                  !['conflict', 'rejected'].contains(row['upload_status']),
+            )
+            .fold<int>(0, (sum, row) => sum + (row['valor_centavos'] as int));
+        final paid = (remote.paidAmountCents + awaiting).clamp(
+          0,
+          remote.finalAmountCents,
+        );
+        await txn.update(
+          TableNames.compras,
+          {
+            'valor_pago_centavos': paid,
+            'valor_pendente_centavos': remote.finalAmountCents - paid,
+            'status': awaiting == 0
+                ? remote.status.dbValue
+                : PurchasePreparationSupport.resolveStatus(
+                    finalAmountCents: remote.finalAmountCents,
+                    paidAmountCents: paid,
+                    dueDate: remote.dueDate,
+                  ).dbValue,
+          },
+          where: 'id=?',
+          whereArgs: [purchase.purchaseId],
+        );
+      }
       await _syncStateSupport.markSynced(
         txn,
         purchase: purchase,
@@ -1018,7 +1103,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
     for (final row in rows) {
       final localId = row['id'] as int;
       final localUuid = row['uuid'] as String;
-      final createdAt = DateTime.parse(row['created_at'] as String);
+      final createdAt = BusinessTime.parseInstant(row['created_at'] as String);
       final metadata = await _syncMetadataRepository.findByLocalId(
         txn,
         featureKey: SyncFeatureKeys.supplies,

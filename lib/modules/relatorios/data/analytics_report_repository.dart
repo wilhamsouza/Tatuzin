@@ -370,6 +370,7 @@ class AnalyticsReportRepository implements ReportRepository {
       costOfGoodsSoldCents: overview.costOfGoodsSoldCents,
       realizedProfitCents: overview.realizedProfitCents,
       isRealizedProfitAvailable: overview.isRealizedProfitAvailable,
+      isRealizedProfitPartial: overview.isRealizedProfitPartial,
       realizedProfitUnavailableReason: overview.realizedProfitUnavailableReason,
       salesCount: overview.salesCount,
       pendingFiadoCents: overview.pendingFiadoCents,

@@ -1,3 +1,4 @@
+import '../../../../app/core/utils/business_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -60,7 +61,7 @@ class FiadoDetailPage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      'Saldo em aberto',
+                      'Saldo local estimado',
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                     const SizedBox(height: 4),
@@ -69,6 +70,19 @@ class FiadoDetailPage extends ConsumerWidget {
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                     const SizedBox(height: 8),
+                    Text(
+                      detail.account.confirmedOpenCents == null
+                          ? 'Saldo central ainda não confirmado'
+                          : 'Confirmado na última sincronização: ${AppFormatters.currencyFromCents(detail.account.confirmedOpenCents!)}',
+                    ),
+                    if (detail.account.pendingCents > 0)
+                      Text(
+                        'Aguardando sincronização: ${AppFormatters.currencyFromCents(detail.account.pendingCents)}',
+                      ),
+                    if (detail.account.disputedCents > 0)
+                      Text(
+                        'Em conflito ou rejeitado: ${AppFormatters.currencyFromCents(detail.account.disputedCents)}',
+                      ),
                     Text(
                       'Valor original: ${AppFormatters.currencyFromCents(detail.account.originalCents)}',
                     ),
@@ -133,6 +147,14 @@ class FiadoDetailPage extends ConsumerWidget {
                         subtitle: Text(
                           [
                             AppFormatters.shortDateTime(entry.registeredAt),
+                            if (entry.syncStatus != null)
+                              switch (entry.syncStatus) {
+                                'accepted' || 'duplicate' => 'Confirmado',
+                                'conflict' => 'Em conflito',
+                                'rejected' => 'Rejeitado',
+                                'reviewed' => 'Conferido administrativamente',
+                                _ => 'Aguardando sincronização',
+                              },
                             if (entry.paymentMethod != null)
                               entry.paymentMethod!.label,
                             if (entry.notes?.isNotEmpty ?? false) entry.notes!,
@@ -386,7 +408,9 @@ class FiadoDetailPage extends ConsumerWidget {
     final isOverdue =
         !detail.account.isCancelled &&
         !detail.account.isSettled &&
-        detail.account.dueDate.isBefore(DateTime.now());
+        detail.account.dueDate.isBefore(
+          BusinessTime.calendarDay(DateTime.now()),
+        );
     if (isOverdue) {
       return AppStatusTone.warning;
     }
@@ -402,7 +426,9 @@ class FiadoDetailPage extends ConsumerWidget {
       case 'parcial':
         return 'Parcial';
       case 'quitado':
-        return 'Quitado';
+        return detail.account.confirmedOpenCents == 0
+            ? 'Quitado'
+            : 'Quitação local';
       case 'cancelado':
         return 'Cancelado';
       default:

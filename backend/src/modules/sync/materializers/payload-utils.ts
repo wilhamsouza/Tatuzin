@@ -1,3 +1,4 @@
+import { parseBusinessInstant } from '../../../shared/business-time';
 import type { Prisma } from "@prisma/client";
 
 import type { SyncPushEventInput } from "../sync.schemas";
@@ -237,7 +238,7 @@ export function firstDate(
     return fallback;
   }
 
-  const date = new Date(value);
+  const date = parseBusinessInstant(value);
   return Number.isNaN(date.getTime()) ? fallback : date;
 }
 

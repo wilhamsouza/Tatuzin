@@ -35,7 +35,14 @@ migrate_working_dir/
 **/build/
 .env
 .env.*
+!backend/.env.example
 !backend/.env.production.example
+config/development.json
+*.dump
+*.backup
+*.sql.gz
+*.pem
+*.key
 backend/.local-postgres/
 _device_recovery/
 *.sqlite
@@ -43,6 +50,7 @@ _device_recovery/
 *.db
 
 # Local sensitive artifacts
+.release-backups/
 *.db
 *.db-journal
 *.db-shm
@@ -65,3 +73,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+/_device_db_check/
+.windows.local.json
+/.local/
+/android/.kotlin/

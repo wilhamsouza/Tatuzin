@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../app/core/database/app_database.dart';
 import '../../../app/core/database/table_names.dart';
 import '../../../app/core/utils/payment_method_note_codec.dart';
+import '../../../app/core/utils/business_time.dart';
 import '../../clientes/domain/entities/customer_credit_transaction.dart';
 import '../../estoque/domain/entities/inventory_item.dart';
 import '../../estoque/domain/entities/inventory_movement.dart';
@@ -50,7 +51,8 @@ class SqliteReportRepository implements ReportRepository {
     )
   ''';
 
-  static const String _netSoldAmountExpression = '''
+  static const String _netSoldAmountExpression =
+      '''
     CASE
       WHEN COALESCE(v.valor_total_centavos, 0) <= 0 THEN $_soldAmountExpression
       ELSE CAST(
@@ -62,6 +64,21 @@ class SqliteReportRepository implements ReportRepository {
       )
     END
   ''';
+
+  // Zero was used as the placeholder for unknown cost in historical sales.
+  static const _hasItemCost = """
+    (COALESCE(iv.custo_unitario_centavos, 0) > 0 OR
+     COALESCE(iv.custo_total_centavos, 0) > 0)
+  """;
+  static const _knownRevenue =
+      'CASE WHEN $_hasItemCost THEN $_netSoldAmountExpression ELSE 0 END';
+  static const _knownCost =
+      'CASE WHEN $_hasItemCost THEN COALESCE($_costAmountExpression, 0) ELSE 0 END';
+  static const _knownMargin = '($_knownRevenue) - ($_knownCost)';
+  static const _knownCostCount =
+      'SUM(CASE WHEN $_hasItemCost THEN 1 ELSE 0 END)';
+  static const _missingCostCount =
+      'SUM(CASE WHEN NOT $_hasItemCost AND $_netSoldAmountExpression > 0 THEN 1 ELSE 0 END)';
 
   @override
   Future<ReportSummary> fetchSummary({
@@ -87,6 +104,7 @@ class SqliteReportRepository implements ReportRepository {
       costOfGoodsSoldCents: overview.costOfGoodsSoldCents,
       realizedProfitCents: overview.realizedProfitCents,
       isRealizedProfitAvailable: overview.isRealizedProfitAvailable,
+      isRealizedProfitPartial: overview.isRealizedProfitPartial,
       realizedProfitUnavailableReason: overview.realizedProfitUnavailableReason,
       salesCount: overview.salesCount,
       pendingFiadoCents: overview.pendingFiadoCents,
@@ -118,10 +136,7 @@ class SqliteReportRepository implements ReportRepository {
       database,
       filter: filter,
     );
-    final realizedProfit = await _fetchRealizedProfit(
-      database,
-      filter: filter,
-    );
+    final realizedProfit = await _fetchRealizedProfit(database, filter: filter);
     final pendingFiado = await _fetchPendingFiado(database);
     final cancelledSales = await _fetchCancelledSales(database, filter: filter);
     final purchaseTotals = await _fetchPurchaseTotals(database, filter: filter);
@@ -146,6 +161,7 @@ class SqliteReportRepository implements ReportRepository {
       costOfGoodsSoldCents: costOfGoodsSoldCents,
       realizedProfitCents: realizedProfit.profitCents,
       isRealizedProfitAvailable: realizedProfit.isAvailable,
+      isRealizedProfitPartial: realizedProfit.isPartial,
       realizedProfitUnavailableReason: realizedProfit.unavailableReason,
       salesCount: salesAggregate.salesCount,
       totalDiscountCents: salesAggregate.totalDiscountCents,
@@ -175,6 +191,7 @@ class SqliteReportRepository implements ReportRepository {
     final grouping = ReportGroupingSupport.normalizeTimeSeries(filter.grouping);
     final groupingSql = ReportGroupingSupport.timeBucketSql(
       grouping,
+      filter: filter,
       column: 'v.data_venda',
     );
     final arguments = <Object?>[];
@@ -504,6 +521,9 @@ class SqliteReportRepository implements ReportRepository {
             costCents: _toInt(row['cost_cents']),
             profitCents: _toInt(row['profit_cents']),
             marginBasisPoints: _toInt(row['margin_basis_points']),
+            knownRevenueCents: _toInt(row['known_revenue_cents']),
+            knownCostCount: _toInt(row['known_cost_count']),
+            missingCostCount: _toInt(row['missing_cost_count']),
           ),
         )
         .toList(growable: false);
@@ -628,7 +648,8 @@ class SqliteReportRepository implements ReportRepository {
           v.cliente_id AS customer_id,
           COUNT(*) AS sales_count,
           COALESCE(SUM(v.valor_final_centavos), 0) AS total_purchased_cents,
-          MAX(v.data_venda) AS last_purchase_at
+          strftime('%Y-%m-%dT%H:%M:%fZ',
+            MAX(${BusinessTime.sqliteOrderTime('v.data_venda')})) AS last_purchase_at
         FROM ${TableNames.vendas} v
         $salesWhere
           AND v.cliente_id IS NOT NULL
@@ -818,7 +839,8 @@ class SqliteReportRepository implements ReportRepository {
     }
 
     final cashRows = await database.rawQuery('''
-      SELECT COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) AS lucro
+      SELECT COALESCE(SUM($_knownMargin), 0) AS lucro,
+        $_knownCostCount AS known_cost_count, $_missingCostCount AS missing_cost_count
       FROM ${TableNames.itensVenda} iv
       INNER JOIN ${TableNames.vendas} v ON v.id = iv.venda_id
       LEFT JOIN ${TableNames.produtos} p ON p.id = iv.produto_id
@@ -883,7 +905,8 @@ class SqliteReportRepository implements ReportRepository {
         SELECT
           f.id AS fiado_id,
           COALESCE(SUM($_netSoldAmountExpression), 0) AS receita_liquida_centavos,
-          COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) AS margem_total_centavos
+          COALESCE(SUM($_knownMargin), 0) AS margem_total_centavos,
+          $_knownCostCount AS known_cost_count, $_missingCostCount AS missing_cost_count
         FROM ${TableNames.fiado} f
         INNER JOIN ${TableNames.vendas} v ON v.id = f.venda_id
         INNER JOIN ${TableNames.itensVenda} iv ON iv.venda_id = v.id
@@ -914,25 +937,33 @@ class SqliteReportRepository implements ReportRepository {
             END
           ),
           0
-        ) AS lucro
+        ) AS lucro,
+        SUM(margem.known_cost_count) AS known_cost_count,
+        SUM(margem.missing_cost_count) AS missing_cost_count
       FROM fiado_margens margem
       INNER JOIN pagamentos_periodo pagamentos
         ON pagamentos.fiado_id = margem.fiado_id
+      WHERE pagamentos.valor_pago_centavos > 0
     ''',
       [...fiadoArguments, ...paymentArguments],
     );
 
-    final hasUnknownCost = await _hasUnknownProfitCost(database, filter: filter);
-    if (hasUnknownCost) {
-      return const _ProfitAggregate(
-        profitCents: 0,
-        isAvailable: false,
-        unavailableReason: 'Custo nao informado',
-      );
-    }
-
+    final cash = cashRows.single;
+    final fiado = fiadoRows.single;
+    final missingCost =
+        _toInt(cash['missing_cost_count']) +
+            _toInt(fiado['missing_cost_count']) >
+        0;
+    final hasKnownCost =
+        _toInt(cash['known_cost_count']) + _toInt(fiado['known_cost_count']) >
+        0;
     return _ProfitAggregate(
-      profitCents: _toInt(cashRows.first['lucro']) + _toInt(fiadoRows.first['lucro']),
+      profitCents: _toInt(cash['lucro']) + _toInt(fiado['lucro']),
+      isAvailable: !missingCost || hasKnownCost,
+      isPartial: missingCost && hasKnownCost,
+      unavailableReason: missingCost && !hasKnownCost
+          ? 'Custo nao informado'
+          : null,
     );
   }
 
@@ -950,141 +981,6 @@ class SqliteReportRepository implements ReportRepository {
       count: _toInt(rows.first['quantidade']),
       totalOpenCents: _toInt(rows.first['total_aberto']),
     );
-  }
-
-  Future<bool> _hasUnknownProfitCost(
-    DatabaseExecutor database, {
-    required ReportFilter filter,
-  }) async {
-    final cashArguments = <Object?>[];
-    final cashWhere = StringBuffer('''
-      WHERE v.status = 'ativa'
-        AND v.tipo_venda = 'vista'
-        AND COALESCE(iv.custo_unitario_centavos, 0) <= 0
-        AND $_netSoldAmountExpression > 0
-    ''');
-    ReportSqlFiltersSupport.appendDateRange(
-      cashWhere,
-      cashArguments,
-      column: 'v.data_venda',
-      filter: filter,
-    );
-    ReportSqlFiltersSupport.appendOptionalEquality(
-      cashWhere,
-      cashArguments,
-      column: 'v.cliente_id',
-      value: filter.customerId,
-    );
-    if (filter.paymentMethod != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        cashWhere,
-        cashArguments,
-        column: 'v.forma_pagamento',
-        value: filter.paymentMethod!.dbValue,
-      );
-    }
-    if (filter.productId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        cashWhere,
-        cashArguments,
-        column: 'iv.produto_id',
-        value: filter.productId,
-      );
-    }
-    if (filter.variantId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        cashWhere,
-        cashArguments,
-        column: 'iv.produto_variante_id',
-        value: filter.variantId,
-      );
-    }
-    if (filter.categoryId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        cashWhere,
-        cashArguments,
-        column: 'p.categoria_id',
-        value: filter.categoryId,
-      );
-    }
-
-    final cashRows = await database.rawQuery(
-      '''
-      SELECT 1
-      FROM ${TableNames.itensVenda} iv
-      INNER JOIN ${TableNames.vendas} v ON v.id = iv.venda_id
-      LEFT JOIN ${TableNames.produtos} p ON p.id = iv.produto_id
-      $cashWhere
-      LIMIT 1
-    ''',
-      cashArguments,
-    );
-    if (cashRows.isNotEmpty) {
-      return true;
-    }
-
-    final fiadoArguments = <Object?>[];
-    final fiadoWhere = StringBuffer('''
-      WHERE lanc.tipo_lancamento = 'pagamento'
-        AND COALESCE(iv.custo_unitario_centavos, 0) <= 0
-        AND $_netSoldAmountExpression > 0
-    ''');
-    ReportSqlFiltersSupport.appendDateRange(
-      fiadoWhere,
-      fiadoArguments,
-      column: 'lanc.data_lancamento',
-      filter: filter,
-    );
-    ReportSqlFiltersSupport.appendOptionalEquality(
-      fiadoWhere,
-      fiadoArguments,
-      column: 'f.cliente_id',
-      value: filter.customerId,
-    );
-    _appendFiadoPaymentMethodFilter(
-      fiadoWhere,
-      fiadoArguments,
-      filter: filter,
-    );
-    if (filter.productId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        fiadoWhere,
-        fiadoArguments,
-        column: 'iv.produto_id',
-        value: filter.productId,
-      );
-    }
-    if (filter.variantId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        fiadoWhere,
-        fiadoArguments,
-        column: 'iv.produto_variante_id',
-        value: filter.variantId,
-      );
-    }
-    if (filter.categoryId != null) {
-      ReportSqlFiltersSupport.appendOptionalEquality(
-        fiadoWhere,
-        fiadoArguments,
-        column: 'p.categoria_id',
-        value: filter.categoryId,
-      );
-    }
-
-    final fiadoRows = await database.rawQuery(
-      '''
-      SELECT 1
-      FROM ${TableNames.fiadoLancamentos} lanc
-      INNER JOIN ${TableNames.fiado} f ON f.id = lanc.fiado_id
-      INNER JOIN ${TableNames.vendas} v ON v.id = f.venda_id
-      INNER JOIN ${TableNames.itensVenda} iv ON iv.venda_id = v.id
-      LEFT JOIN ${TableNames.produtos} p ON p.id = iv.produto_id
-      $fiadoWhere
-      LIMIT 1
-    ''',
-      fiadoArguments,
-    );
-    return fiadoRows.isNotEmpty;
   }
 
   Future<_CountAndAmount> _fetchCancelledSales(
@@ -1451,7 +1347,9 @@ class SqliteReportRepository implements ReportRepository {
     );
 
     for (final row in saleRows) {
-      final paymentMethod = _paymentMethodFromDb(row['payment_method'] as String?);
+      final paymentMethod = _paymentMethodFromDb(
+        row['payment_method'] as String?,
+      );
       if (paymentMethod == null) {
         continue;
       }
@@ -1502,7 +1400,9 @@ class SqliteReportRepository implements ReportRepository {
     );
 
     for (final row in fiadoRows) {
-      final paymentMethod = PaymentMethodNoteCodec.parse(row['notes'] as String?);
+      final paymentMethod = PaymentMethodNoteCodec.parse(
+        row['notes'] as String?,
+      );
       if (paymentMethod == null) {
         continue;
       }
@@ -1646,6 +1546,7 @@ class SqliteReportRepository implements ReportRepository {
     final grouping = ReportGroupingSupport.normalizeTimeSeries(filter.grouping);
     final groupingSql = ReportGroupingSupport.timeBucketSql(
       grouping,
+      filter: filter,
       column: 'mov.criado_em',
     );
     final arguments = <Object?>[];
@@ -1740,7 +1641,9 @@ class SqliteReportRepository implements ReportRepository {
         continue;
       }
       final amount = _toInt(row['valor_centavos']);
-      final createdAt = DateTime.parse(row['criado_em'] as String);
+      final createdAt = BusinessTime.inZone(
+        BusinessTime.parseInstant(row['criado_em'] as String),
+      );
       final bucketStart = _resolveBucketStart(grouping, createdAt);
       final bucketKey = bucketStart.toIso8601String();
       final timelineAccumulator = timelineMap.putIfAbsent(
@@ -2383,14 +2286,17 @@ class SqliteReportRepository implements ReportRepository {
             ) AS description,
             COALESCE(SUM(iv.quantidade_mil), 0) AS quantity_mil,
             COALESCE(SUM($_netSoldAmountExpression), 0) AS revenue_cents,
-            COALESCE(SUM($_costAmountExpression), 0) AS cost_cents,
-            COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) AS profit_cents,
+            COALESCE(SUM($_knownCost), 0) AS cost_cents,
+            COALESCE(SUM($_knownMargin), 0) AS profit_cents,
+            COALESCE(SUM($_knownRevenue), 0) AS known_revenue_cents,
+            $_knownCostCount AS known_cost_count,
+            $_missingCostCount AS missing_cost_count,
             CASE
-              WHEN COALESCE(SUM($_netSoldAmountExpression), 0) <= 0 THEN 0
+              WHEN COALESCE(SUM($_knownRevenue), 0) <= 0 THEN 0
               ELSE CAST(
                 ROUND(
-                  COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) * 10000.0 /
-                  COALESCE(SUM($_netSoldAmountExpression), 1),
+                  COALESCE(SUM($_knownMargin), 0) * 10000.0 /
+                  COALESCE(SUM($_knownRevenue), 1),
                   0
                 ) AS INTEGER
               )
@@ -2412,14 +2318,17 @@ class SqliteReportRepository implements ReportRepository {
             NULL AS description,
             COALESCE(SUM(iv.quantidade_mil), 0) AS quantity_mil,
             COALESCE(SUM($_netSoldAmountExpression), 0) AS revenue_cents,
-            COALESCE(SUM($_costAmountExpression), 0) AS cost_cents,
-            COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) AS profit_cents,
+            COALESCE(SUM($_knownCost), 0) AS cost_cents,
+            COALESCE(SUM($_knownMargin), 0) AS profit_cents,
+            COALESCE(SUM($_knownRevenue), 0) AS known_revenue_cents,
+            $_knownCostCount AS known_cost_count,
+            $_missingCostCount AS missing_cost_count,
             CASE
-              WHEN COALESCE(SUM($_netSoldAmountExpression), 0) <= 0 THEN 0
+              WHEN COALESCE(SUM($_knownRevenue), 0) <= 0 THEN 0
               ELSE CAST(
                 ROUND(
-                  COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) * 10000.0 /
-                  COALESCE(SUM($_netSoldAmountExpression), 1),
+                  COALESCE(SUM($_knownMargin), 0) * 10000.0 /
+                  COALESCE(SUM($_knownRevenue), 1),
                   0
                 ) AS INTEGER
               )
@@ -2450,14 +2359,17 @@ class SqliteReportRepository implements ReportRepository {
             MAX(COALESCE(iv.unidade_medida_snapshot, p.unidade_medida, 'un')) AS description,
             COALESCE(SUM(iv.quantidade_mil), 0) AS quantity_mil,
             COALESCE(SUM($_netSoldAmountExpression), 0) AS revenue_cents,
-            COALESCE(SUM($_costAmountExpression), 0) AS cost_cents,
-            COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) AS profit_cents,
+            COALESCE(SUM($_knownCost), 0) AS cost_cents,
+            COALESCE(SUM($_knownMargin), 0) AS profit_cents,
+            COALESCE(SUM($_knownRevenue), 0) AS known_revenue_cents,
+            $_knownCostCount AS known_cost_count,
+            $_missingCostCount AS missing_cost_count,
             CASE
-              WHEN COALESCE(SUM($_netSoldAmountExpression), 0) <= 0 THEN 0
+              WHEN COALESCE(SUM($_knownRevenue), 0) <= 0 THEN 0
               ELSE CAST(
                 ROUND(
-                  COALESCE(SUM($_netSoldAmountExpression - $_costAmountExpression), 0) * 10000.0 /
-                  COALESCE(SUM($_netSoldAmountExpression), 1),
+                  COALESCE(SUM($_knownMargin), 0) * 10000.0 /
+                  COALESCE(SUM($_knownRevenue), 1),
                   0
                 ) AS INTEGER
               )
@@ -2526,7 +2438,7 @@ class SqliteReportRepository implements ReportRepository {
       costCents: _toInt(row['cost_cents']),
       salePriceCents: _toInt(row['sale_price_cents']),
       isActive: _toInt(row['is_active']) == 1,
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -2550,8 +2462,8 @@ class SqliteReportRepository implements ReportRepository {
       referenceId: row['reference_id'] as int?,
       reason: _cleanNullable(row['reason'] as String?),
       notes: _cleanNullable(row['notes'] as String?),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      updatedAt: DateTime.parse(row['updated_at'] as String),
+      createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+      updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
     );
   }
 
@@ -2662,7 +2574,7 @@ class SqliteReportRepository implements ReportRepository {
     if (raw == null || raw.trim().isEmpty) {
       return null;
     }
-    return DateTime.parse(raw);
+    return BusinessTime.parseInstant(raw);
   }
 
   String _joinNonEmpty(Iterable<String?> parts, {required String separator}) {
@@ -2777,11 +2689,13 @@ class _ProfitAggregate {
   const _ProfitAggregate({
     required this.profitCents,
     this.isAvailable = true,
+    this.isPartial = false,
     this.unavailableReason,
   });
 
   final int profitCents;
   final bool isAvailable;
+  final bool isPartial;
   final String? unavailableReason;
 }
 

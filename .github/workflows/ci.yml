@@ -6,9 +6,77 @@ on:
   pull_request:
 
 jobs:
-  flutter:
-    name: Flutter analyze and test
+  windows-release-guards:
+    name: Windows release guards (PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate safe plans and authorization guards without SSH
+        shell: powershell
+        run: ./scripts/windows/Test-Automation.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate immutable web staging and unsafe archive rejection
+        run: python backend/scripts/test-stage-web-release.py
+
+  fiado-cross-stack:
+    name: Fiado SQLite and API integration
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cash_test
+          POSTGRES_PASSWORD: isolated-cash-test-only
+          POSTGRES_DB: tatuzin_cash_test
+        ports:
+          - 55442:5432
+        options: >-
+          --health-cmd "pg_isready -U cash_test -d tatuzin_cash_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://cash_test:isolated-cash-test-only@127.0.0.1:55442/tatuzin_cash_test
+      JWT_SECRET: ci_fiado_disposable_secret_only
+      APP_ENV: ci
+      NODE_ENV: test
+      RUN_INTEGRATION_TESTS: 'true'
+      TATUZIN_RUN_CROSS_STACK: 'true'
+      FLUTTER_BIN: flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: npm ci
+        working-directory: backend
+      - run: npm run prisma:deploy
+        working-directory: backend
+      - run: npm run prisma:generate
+        working-directory: backend
+      - run: ./node_modules/.bin/tsx --test --test-concurrency=1 src/modules/cash/cash-workspace.http.integration.test.ts
+        working-directory: backend
+
+  flutter:
+    name: Flutter analyze and test (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ['.', owner_web, admin_web]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -16,18 +84,18 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.41.5'
+          flutter-version: '3.41.9'
           channel: stable
           cache: true
 
       - name: Flutter pub get
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Flutter analyze
-        run: flutter analyze
+        run: flutter analyze --no-pub
 
       - name: Flutter test
-        run: flutter test
+        run: flutter test --no-pub
 
   backend:
     name: Backend build and test

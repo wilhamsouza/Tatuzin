@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tatuzin_design_system/tatuzin_design_system.dart';
 
 enum AdminOperationalTone { ok, attention, critical, noData }
 
@@ -17,7 +18,7 @@ class AdminOperationalStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = _colors(theme.colorScheme, tone);
+    final colors = _colors(context, tone);
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
@@ -25,7 +26,7 @@ class AdminOperationalStatus extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: colors.background,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(context.appLayout.radiusPill),
         border: Border.all(color: colors.border),
       ),
       child: Row(
@@ -36,7 +37,7 @@ class AdminOperationalStatus extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelMedium?.copyWith(
                 color: colors.foreground,
@@ -69,7 +70,7 @@ class AdminOperationalLegend extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         border: Border.all(color: theme.colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(context.appLayout.radiusPill),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -132,19 +133,21 @@ class _StatusColors {
   final Color border;
 }
 
-_StatusColors _colors(ColorScheme scheme, AdminOperationalTone tone) {
+_StatusColors _colors(BuildContext context, AdminOperationalTone tone) {
+  final scheme = Theme.of(context).colorScheme;
+  final colors = context.appColors;
   switch (tone) {
     case AdminOperationalTone.ok:
       return _StatusColors(
-        background: Colors.green.shade50,
-        foreground: Colors.green.shade900,
-        border: Colors.green.shade200,
+        background: colors.success.surface,
+        foreground: colors.success.onSurface,
+        border: colors.success.border,
       );
     case AdminOperationalTone.attention:
       return _StatusColors(
-        background: Colors.amber.shade50,
-        foreground: Colors.amber.shade900,
-        border: Colors.amber.shade300,
+        background: colors.warning.surface,
+        foreground: colors.warning.onSurface,
+        border: colors.warning.border,
       );
     case AdminOperationalTone.critical:
       return _StatusColors(

@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../modules/compras/data/sqlite_purchase_repository.dart';
@@ -61,8 +63,8 @@ class ReconciliationLocalRichLoader {
               'product',
               localId,
             )],
-        createdAt: DateTime.parse(row['criado_em'] as String),
-        updatedAt: DateTime.parse(row['atualizado_em'] as String),
+        createdAt: BusinessTime.parseInstant(row['criado_em'] as String),
+        updatedAt: BusinessTime.parseInstant(row['atualizado_em'] as String),
       );
     }).toList();
   }

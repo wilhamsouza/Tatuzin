@@ -54,6 +54,21 @@ describe("support actions persistent rbac service", () => {
     assert.equal(context.allowPlatformAdminFallback, false);
   });
 
+  it("restringe concessões de empresa ao escopo solicitado", async () => {
+    const service = new SupportActionRbacService({
+      adminUserPermission: { async findMany() { return [
+        { permissionKey: "support.session.revoke", scope: "company", scopeId: "company-a", isActive: true },
+        { permissionKey: "support.sync.force", scope: "platform", scopeId: "*", isActive: true },
+      ]; } },
+    });
+    const a = await service.getSupportActionPermissionContext("admin-1", "company-a");
+    const b = await service.getSupportActionPermissionContext("admin-1", "company-b");
+    const unspecified = await service.getSupportActionPermissionContext("admin-1");
+    assert.deepEqual(a.permissionKeys, ["support.session.revoke", "support.sync.force"]);
+    assert.deepEqual(b.permissionKeys, ["support.sync.force"]);
+    assert.deepEqual(unspecified.permissionKeys, ["support.sync.force"]);
+  });
+
   it("hasSupportActionPermission usa permissoes persistidas", async () => {
     const service = new SupportActionRbacService({
       adminUserPermission: {

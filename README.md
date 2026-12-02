@@ -4,6 +4,12 @@ Tatuzin ERP e um app/SaaS para gestao de lojas de vestuario e moda. O produto co
 
 Este README descreve o estado real deste repositorio. Ele e do Tatuzin ERP, nao do TatuLog.
 
+Continuidade atual (01/12/2026): [situação do projeto](PROJECT_STATUS.md), [instruções para o Codex](AGENTS.md), [desenvolvimento leve no Windows/WSL2](docs/SETUP_WINDOWS.md) e [publicação na VM](docs/DEPLOYMENT.md). App 1.0.10+15; desenvolvimento ERP no notebook, serviços oficiais preservados na VM.
+
+Implementação e publicação do centro administrativo: [Admin da plataforma](docs/admin-platform-implementation.md).
+
+Organização operacional no app e painel: [Produtos e Estoque](docs/products-stock-implementation.md).
+
 ## Arquitetura
 
 A arquitetura oficial do Tatuzin separa a operacao em tres blocos:
@@ -75,7 +81,7 @@ Nao crie produto, cliente, fornecedor, compra, insumo, custo ou relatorio gerenc
 
 Existe um admin web em `admin_web`, feito em Flutter Web. Ele e o painel administrativo da plataforma Tatuzin, publicado para o contexto de `admin.tatuzin.com.br`.
 
-O admin web cobre login administrativo, empresas, licencas, billing administrativo, saude de sync, auditoria e visoes gerenciais. Ele nao e painel owner do cliente e nao substitui o app operacional. O painel owner nao deve ser tratado como pronto neste README.
+O admin web cobre login administrativo, empresas, licencas, billing administrativo, saude de sync, auditoria e visoes gerenciais. O Owner Web fica em `owner_web`, publicado em `painel.tatuzin.com.br`; sua gestão de caixa, financeiro, vendas, estoque e equipe está documentada em `docs/owner-web-phase2.md`. A homologação financeira em aparelhos físicos continua pendente.
 
 ## Estrutura do Repositorio
 
@@ -85,6 +91,8 @@ O admin web cobre login administrativo, empresas, licencas, billing administrati
 |-- test/                Testes do app Flutter principal
 |-- backend/             API Node/Express/TypeScript + Prisma
 |-- admin_web/           Painel web da plataforma Tatuzin
+|-- owner_web/           Painel de gestão da empresa
+|-- packages/            Design system compartilhado
 |-- android/             Shell Android do app Flutter
 |-- assets/              Branding, fontes e assets do app
 |-- docs/                Documentacao complementar
@@ -106,7 +114,7 @@ Arquivos de referencia:
 - Modulos backend: `backend/src/modules`
 - Reality check do ecossistema: `docs/ecosystem-reality-check.md`
 
-Observacao: no estado atual do repositorio nao ha `backend/docker-compose.vm.yml`; o compose equivalente de producao e `backend/docker-compose.prod.yml`.
+Na VM atual usa-se `backend/docker-compose.vm.yml` com Nginx existente. `docker-compose.prod.yml` com Caddy é uma alternativa e não deve ser iniciada sobre a instalação atual. Veja `docs/DEPLOYMENT.md`.
 
 ## Modulos Principais
 
@@ -324,20 +332,22 @@ Features catalogadas:
 - `commissions`
 - `devicesManagement`
 
-Mesmo que `ownerWebPanel` exista no catalogo de entitlements, o painel owner nao esta documentado aqui como produto pronto.
+O painel Owner existe e é controlado por plano/permissões; consulte `PROJECT_STATUS.md` para funcionalidades e pendências de homologação.
 
 ## Requisitos
 
 Use as versoes definidas no repositorio:
 
-- Flutter SDK compativel com `pubspec.yaml`: Flutter `>=3.38.0`
-- Dart SDK `>=3.10.0 <4.0.0`
+- Flutter SDK fixado em `.flutter-version`: `3.41.9` (mínimo do manifesto `>=3.38.0`)
+- Dart SDK incluído no Flutter fixado (manifesto `>=3.10.0 <4.0.0`)
 - Node.js `24.14.x` (local/CI/Docker: `24.14.1`)
-- PostgreSQL
-- Docker/Docker Compose para banco local e runtime de producao do backend
+- PostgreSQL 16 para desenvolvimento e produção
+- Docker/Docker Compose no runtime de produção; no notebook, PostgreSQL nativo WSL2 é suficiente
 - Prisma `^6.5.0`
 
 ## Configuracao Local
+
+Use o passo a passo atualizado em [SETUP_WINDOWS.md](docs/SETUP_WINDOWS.md). Os exemplos antigos abaixo são referências de comandos; o ambiente backend deve ser preenchido com credenciais locais geradas, sem usar produção.
 
 ### App Flutter principal
 
@@ -347,7 +357,7 @@ Na raiz do repositorio:
 flutter pub get
 flutter analyze
 flutter test
-flutter run
+flutter run --dart-define-from-file=config/development.json
 ```
 
 O endpoint remoto oficial e configurado no app para uso remoto. Para desenvolvimento local, veja `lib/app/core/config` e `lib/app/core/network/endpoint_config.dart`.
@@ -356,12 +366,12 @@ O endpoint remoto oficial e configurado no app para uso remoto. Para desenvolvim
 
 ```powershell
 cd backend
-npm install
+npm ci
 Copy-Item .env.example .env
-docker compose up -d
+# Preencha .env com credenciais locais conforme docs/SETUP_WINDOWS.md.
+# Inicie o PostgreSQL local antes de continuar.
 npm run prisma:generate
-npm run prisma:migrate:dev
-npm run seed
+npm run prisma:deploy
 npm run dev
 ```
 
@@ -398,6 +408,8 @@ npm test
 ```
 
 ### Backend em producao/container
+
+Na VM existente, siga exclusivamente [DEPLOYMENT.md](docs/DEPLOYMENT.md). O exemplo Caddy abaixo é para uma instalação nova com topologia própria e portas livres.
 
 Arquivos reais:
 

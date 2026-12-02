@@ -1,3 +1,5 @@
+import '../../../app/core/utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../../app/core/database/table_names.dart';
@@ -46,10 +48,10 @@ abstract final class CustomerCreditDatabaseSupport {
           originPaymentId: row['origin_payment_id'] as int?,
           reversedTransactionId: row['reversed_transaction_id'] as int?,
           isReversed: (row['is_reversed'] as int? ?? 0) == 1,
-          createdAt: DateTime.parse(row['created_at'] as String),
+          createdAt: BusinessTime.parseInstant(row['created_at'] as String),
           updatedAt: row['updated_at'] == null
               ? null
-              : DateTime.parse(row['updated_at'] as String),
+              : BusinessTime.parseInstant(row['updated_at'] as String),
           balanceBeforeCents: before,
           balanceAfterCents: after,
           customerName: customerName,
@@ -207,7 +209,7 @@ abstract final class CustomerCreditDatabaseSupport {
     final now = DateTime.now();
     await db.update(
       TableNames.customerCreditTransactions,
-      {'is_reversed': 1, 'updated_at': now.toIso8601String()},
+      {'is_reversed': 1, 'updated_at': now.toUtc().toIso8601String()},
       where: 'id = ?',
       whereArgs: [transactionId],
     );
@@ -304,13 +306,16 @@ abstract final class CustomerCreditDatabaseSupport {
       'origin_payment_id': originPaymentId,
       'reversed_transaction_id': reversedTransactionId,
       'is_reversed': 0,
-      'created_at': now.toIso8601String(),
+      'created_at': now.toUtc().toIso8601String(),
       'updated_at': null,
     });
 
     await db.update(
       TableNames.clientes,
-      {'credit_balance': nextBalance, 'atualizado_em': now.toIso8601String()},
+      {
+        'credit_balance': nextBalance,
+        'atualizado_em': now.toUtc().toIso8601String(),
+      },
       where: 'id = ?',
       whereArgs: [customerId],
     );

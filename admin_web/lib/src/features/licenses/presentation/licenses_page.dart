@@ -205,7 +205,11 @@ class _LicensesTable extends StatelessWidget {
                     Text(AdminFormatters.formatDate(license.currentPeriodEnd)),
                   ),
                   DataCell(
-                    Text(AdminFormatters.formatDate(license.nextPaymentDate)),
+                    Text(
+                      AdminFormatters.formatCalendarDate(
+                        license.nextPaymentDate,
+                      ),
+                    ),
                   ),
                   DataCell(
                     Text(
@@ -575,7 +579,7 @@ class _BillingReadOnlyCard extends StatelessWidget {
           ),
           _DetailRow(
             label: 'Proxima cobranca',
-            value: AdminFormatters.formatDate(billing.nextPaymentDate),
+            value: AdminFormatters.formatCalendarDate(billing.nextPaymentDate),
           ),
           _DetailRow(
             label: 'Cancelamento',
@@ -1827,7 +1831,9 @@ class _InvoicesSection extends StatelessWidget {
                             Text(_maskIdentifier(invoice.providerInvoiceId)),
                           ),
                           DataCell(
-                            Text(AdminFormatters.formatDate(invoice.dueAt)),
+                            Text(
+                              AdminFormatters.formatCalendarDate(invoice.dueAt),
+                            ),
                           ),
                           DataCell(
                             Text(AdminFormatters.formatDate(invoice.paidAt)),

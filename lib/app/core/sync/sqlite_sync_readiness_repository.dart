@@ -1,3 +1,5 @@
+import '../utils/business_time.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../app_context/record_identity.dart';
@@ -166,8 +168,8 @@ class SqliteSyncReadinessRepository implements SyncReadinessRepository {
             localUuid: row['uuid'] as String?,
           ),
           status: SyncStatus.localOnly,
-          createdAt: DateTime.parse(row['created_at'] as String),
-          updatedAt: DateTime.parse(row['updated_at'] as String),
+          createdAt: BusinessTime.parseInstant(row['created_at'] as String),
+          updatedAt: BusinessTime.parseInstant(row['updated_at'] as String),
           lastSyncedAt: null,
           lastError: null,
           lastErrorType: null,

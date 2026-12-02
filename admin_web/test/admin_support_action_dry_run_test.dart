@@ -1,3 +1,4 @@
+import 'package:tatuzin_admin_web/src/theme/admin_theme.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -156,8 +157,9 @@ void main() {
 Widget _testApp(AdminApiService service) {
   return ProviderScope(
     overrides: [adminApiServiceProvider.overrideWithValue(service)],
-    child: const MaterialApp(
-      home: Scaffold(
+    child: MaterialApp(
+      theme: AdminTheme.light(),
+      home: const Scaffold(
         body: SingleChildScrollView(
           child: AdminSupportActionDryRunPanel(companyId: 'company-1'),
         ),
