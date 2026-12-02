@@ -53,6 +53,7 @@ A publicação no GitHub não atualiza automaticamente esses serviços. Nenhum d
 - App, Owner e Admin passaram na análise Flutter e em 12 testes locais direcionados (7 migrations SQLite, 1 horário Owner, 4 exibição segura Admin). A primeira execução completa do CI após a meia-noite UTC revelou fixtures com dia UTC e instantes sem fuso; a revisão usa dia comercial nos testes Node, UTC explícito nos instantes Flutter e data civil na compra. Nenhuma regra de execução do produto foi alterada.
 - Após a correção das fixtures, passaram mais 36 testes backend e 48 Flutter no Windows. O banco local foi movido sem perda para `.local/postgres`, com reinicialização e parada validadas; `flutter clean` atua apenas nos caches do projeto.
 - SSH existente e saúde oficial consultados somente por leitura: API/readiness pronta e Owner/Admin HTTP 200; imagem backend e links web preservados. Nenhum deploy, migration oficial, assinatura, distribuição de APK ou alteração OT foi executado.
+- Pré-requisitos remotos conferidos: Python 3.12.3, Compose 2.40.3, aapt/apksigner e utilitários Bash existentes. Alinhamento/verificação 16 KB ocorre no Windows; não depende de instalar zipalign na VM.
 - Checks do checkpoint inicial conferidos no GitHub: CI (backend, integração cruzada e três Flutter) e Experience pilot APK bem-sucedidos; PR #3 aberto em draft. Checks de próximos commits devem ser conferidos pelo SHA exato.
 
 ## Pendências e limites conhecidos

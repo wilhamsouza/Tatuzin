@@ -8,6 +8,7 @@ Assert-CleanCommit $metadata.sourceCommit
 if ($metadata.package -ne 'br.com.tatuzin.gestao.pilot2' -or $metadata.api -ne 'https://api.tatuzin.com.br/api' -or $metadata.signing -ne 'unsigned') { throw 'Invalid official pilot candidate.' }
 $apk = Join-Path $folder 'pilot-unsigned.apk'
 if ((Get-FileHash $apk -Algorithm SHA256).Hash -ne $metadata.sha256) { throw 'APK hash mismatch.' }
+Invoke-Native (Join-Path $env:ANDROID_HOME 'build-tools/35.0.0/zipalign.exe') @('-c','-P','16','4',$apk)
 if ($metadata.sourceCommit -notmatch '^[a-f0-9]{40}$' -or $metadata.sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Invalid candidate identity.' }
 $id = "apk-$($metadata.sourceCommit.Substring(0,12))-$($metadata.sha256.Substring(0,12))"
 $remote = "/home/ubuntu/tatuzin-private-releases/$id"

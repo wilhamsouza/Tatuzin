@@ -16,7 +16,7 @@ if ((& node --version).TrimStart('v') -ne (Get-Content "$script:RepoRoot/.node-v
 $javaVersion = (& javac -version 2>&1 | Out-String)
 if ($javaVersion -notmatch 'javac 17\.') { $failures += 'JDK 17 required.' }
 if ((& psql --version) -notmatch 'PostgreSQL\) 16\.') { $failures += 'PostgreSQL 16 required.' }
-foreach ($part in @('platforms/android-36/android.jar','build-tools/35.0.0/apksigner.bat','ndk/28.2.13676358/source.properties')) {
+foreach ($part in @('platforms/android-36/android.jar','build-tools/35.0.0/apksigner.bat','build-tools/35.0.0/aapt.exe','build-tools/35.0.0/zipalign.exe','ndk/28.2.13676358/source.properties')) {
     if (!(Test-Path (Join-Path $env:ANDROID_HOME $part))) { $failures += "Android SDK missing: $part" }
 }
 Invoke-Native git @('--version')
