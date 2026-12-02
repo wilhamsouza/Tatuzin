@@ -6,7 +6,7 @@ OWNER_WEB_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 cd "${OWNER_WEB_DIR}"
 
-flutter pub get
-flutter analyze
-flutter test
-flutter build web --release --dart-define=TATUZIN_OWNER_API_URL=https://api.tatuzin.com.br/api
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub --concurrency=1
+flutter build web --release --no-pub --dart-define=TATUZIN_OWNER_API_URL=https://api.tatuzin.com.br/api

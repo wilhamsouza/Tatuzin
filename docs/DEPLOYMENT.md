@@ -1,6 +1,59 @@
 # Publicação segura na VM Oracle
 
-Este documento descreve **publicações futuras**. A transferência de desenvolvimento de 01/12/2026 publica código/documentação no GitHub; não troca serviços oficiais. O Tatuzin ERP permanece na VM e o Tatuzin OT Crystal 15.30 continua independente.
+Este documento descreve **publicações futuras autorizadas a partir do Windows nativo**. A transferência de desenvolvimento de 01/12/2026 publica código/documentação no GitHub; não troca serviços oficiais. O Tatuzin ERP permanece na VM e o Tatuzin OT Crystal 15.30 continua independente.
+
+## Automação Windows e autorização
+
+Todos os scripts ficam em `scripts/windows`. Dot-source `Enter-Environment.ps1` em cada terminal. A VM oficial ainda é exclusivamente de testes; isso não autoriza alterações sem aprovação específica. Esta preparação **não executa deploy**, assinatura ou distribuição. Nenhum workflow possui deploy automático.
+
+| Etapa | Script / comportamento |
+| --- | --- |
+| Ambiente e dependências | `Test-Environment.ps1`, `Install-Dependencies.ps1 -Component backend,app,owner,admin` |
+| Banco e testes | `Local-Database.ps1 -Action Start`, `Test-Local.ps1 -Component ... [-Path ...]` |
+| Candidato APK | `Build-Apk.ps1`, versão/baseline explícitos, pacote piloto2, API oficial, sem assinatura |
+| Plano/release | `Prepare-Release.ps1 -BaseSha SHA_PUBLICADO [-BuildWeb]` |
+| CI exato | `Test-GitHubChecks.ps1 -Sha SHA_COMPLETO`, último CI e APK precisam estar concluídos com sucesso |
+| Backend | `Publish-Backend.ps1 -Manifest CAMINHO` |
+| Painéis | `Publish-Web.ps1 -Manifest CAMINHO -Component owner` (ou admin, ou ambos alterados) |
+| Transferência APK | `Send-Apk.ps1 -ArtifactDirectory CAMINHO`; somente staging privado |
+| Saúde | `Test-Health.ps1`, somente GET em readiness/API e nos painéis |
+| Rollback | `Rollback-Release.ps1 -ReleaseId ID -ReleaseSha SHA -Component backend` (ou painéis) |
+| Verificação das travas | `Test-Automation.ps1`, fixture Git local com SSH/CLI falsos; também CI Windows |
+
+Publish/Send/Rollback **não transferem nem alteram a VM por padrão**. Após revisão do plano e autorização explícita da operação e do SHA, adicionar `-Execute -AuthorizationSha SHA_COMPLETO`. Backend com migrations exige também `-AllowMigrations`; revisar compatibilidade e impacto antes de aprovar. Não usar essas opções durante a validação dos scripts.
+
+```powershell
+. .\scripts\windows\Enter-Environment.ps1
+$Sha = (git rev-parse HEAD).Trim()
+.\scripts\windows\Test-GitHubChecks.ps1 -Sha $Sha
+# Baseline deve ser o código efetivamente servido pelo componente, não HEAD da VM.
+.\scripts\windows\Prepare-Release.ps1 -BaseSha SHA_COMPLETO_IMPLANTADO -BuildWeb
+.\scripts\windows\Publish-Backend.ps1 -Manifest build\releases\ID\release.json
+.\scripts\windows\Publish-Web.ps1 -Manifest build\releases\ID\release.json -Component owner
+# Pare no plano. Execute somente em uma publicação expressamente autorizada.
+```
+
+O manifesto registra SHA completo, baseline, arquivos alterados, componentes, migrations e hashes. Backend, Owner e Admin podem ter baselines diferentes: preparar planos separados nesses casos. Somente arquivos de execução do backend, fontes/recursos do painel e design system disparam builds correspondentes. Alterações só de docs/scripts não provocam rebuild. Mudanças de Compose, versão de runtime ou config exigem revisão de procedimento própria, bloqueada pela automação genérica. Um componente não alterado é recusado.
+
+A publicação reutiliza SSH/SCP nativos e Bash **na VM**, sem shell Linux no notebook. `backend/scripts/deploy-erp.sh` trava publicações concorrentes, confere topologia e commit remoto, compara scripts ao SHA, exporta fontes sem segredos, grava evidência privada e constrói imagem ARM64 somente se backend foi selecionado. Mantém os arquivos Compose privados existentes; não substitui ambiente nem aplica overlay novo. O checkout de deploy só avança por fast-forward após os checks. Nenhum comando global de limpeza é executado.
+
+Antes de trocar cada componente: backup do banco/configuração, hash/catálogo e restauração completa em um container PostgreSQL 16 **sem rede**, com contagens essenciais gravadas; container de ensaio próprio removido ao terminar. A imagem anterior ou symlink é preservado. Logs de build/migrations ficam privados na VM. São pré-requisitos espaço livre para fonte/imagem/backup, `sudo -n`, Docker Compose com saída JSON, Python >=3.9, curl, flock e Git. Confirmar política de cópia privada do backup para outro meio; a automação não envia dumps ao notebook ou a destinos públicos.
+
+A automação bloqueia migrations implícitas de startup e exige autorização para `migrate deploy`. Rollback restaura somente imagem/link, preservando migrations e operações posteriores. Falha de saúde tenta rollback do componente em troca e informa o diretório privado. Se um componente anterior da mesma operação já foi concluído, ele continua publicado e deve ser avaliado separadamente. Uma falha parcial não é motivo para limpar evidências/repetir a mesma release: inspecionar e preparar outra. Restauração do banco oficial exige procedimento e autorização próprios.
+
+Painéis são compilados no Windows apenas quando alterados, empacotados por tar nativo e verificados por SHA-256 após transporte. `stage-web-release.py` recusa caminhos/links perigosos e prepara URLs imutáveis para bootstrap/assets/CanvasKit, sem service worker antigo. A troca de symlink é atômica, sem reiniciar Nginx. O hash de main.dart.js servido e release.json são conferidos. Homologação de login, rotas profundas, CORS e cache em navegador/aparelho permanece necessária.
+
+## APK: transferência, assinatura e atualização
+
+Antes de compilar, conferir `aapt dump badging` do APK anteriormente disponibilizado: pacote, versão e versionCode. Usar esses valores em PreviousVersion/PreviousVersionCode; ambos devem crescer. O workflow histórico 1.0.5-pilot não fornece a numeração do APK 1.0.10 instalado.
+
+`Build-Apk.ps1` usa API oficial exata, piloto2, release sem assinatura e alinhamento 16 KB; grava APK, apk.json e SHA256SUMS em diretório imutável ignorado. Não incrementa pubspec por uma instalação de ambiente. Uma correção futura deve registrar sua versão no commit ou usar os overrides explícitos e evidenciados.
+
+`Send-Apk.ps1` transfere somente após autorização própria, verifica SHA-256 remotamente e **não assina nem publica**. Na VM, após aprovação da assinatura, confirmar checksum, metadata e baseline, alinhar/verificar com zipalign e usar o script existente **do SHA aprovado** `backend/scripts/sign-pilot-apk.sh`, com `TATUZIN_PILOT_SIGNING_DIR=/home/ubuntu/tatuzinV2/.release-backups/android-pilot-signing`. Ele aceita só piloto2 e confere o certificado fixado. Esta revisão usa grep padrão em vez de exigir ripgrep, ausente na VM. Não substituir a chave nem copiar a chave/senha ao notebook.
+
+Antes de disponibilizar: `apksigner verify --verbose --print-certs`, comparar certificado com o APK anterior e o pin privado; `aapt dump badging` para versão/pacote; `zipalign -c -P 16 4`; SHA-256 **do APK assinado**, que difere do candidato. Guardar metadata/hash assinado na evidência da release. Não alterar o APK após assinatura. Publicação/distribuição continua separadamente autorizada e usa o procedimento existente, preservando o arquivo anterior.
+
+No celular autorizado: verificar hash após download/transferência e `adb -s SERIAL install -r APK_ASSINADO`. Não usar uninstall, clear-data ou downgrade para contornar conflito. Confirmar manutenção de dados offline, login, fila e versão. Sem certificado original coincidente, a atualização deve parar.
 
 ## 1. Topologia conferida e limites
 
@@ -23,10 +76,10 @@ Confira novamente os labels Compose e symlinks antes de cada publicação. O ove
 
 Concluir revisão, testes dos projetos afetados, homologação necessária e autorização da publicação. Para o conjunto financeiro do PR #3, seguir [homologação](pr3-homologacao-financeira.md) e [runbook do caixa](cash-workspace-release-runbook.md). Backend compatível e migrações aditivas precedem novos clientes. O PR #3 deve continuar aberto até instrução explícita de merge.
 
-No WSL, com árvore revisada:
+No PowerShell nativo, com árvore revisada:
 
-```bash
-cd /mnt/c/dev/Tatuzin
+```powershell
+Set-Location C:\Simples\build\tatuzin-windows
 git status --short --branch
 git diff --check
 git diff
@@ -36,7 +89,7 @@ git diff --cached
 git commit -m 'fix: descreva a correção publicada'
 git push origin HEAD:codex/checkpoint-tatuzin-20261121
 git fetch origin codex/checkpoint-tatuzin-20261121
-test "$(git rev-parse HEAD)" = "$(git rev-parse origin/codex/checkpoint-tatuzin-20261121)"
+if ((git rev-parse HEAD) -ne (git rev-parse origin/codex/checkpoint-tatuzin-20261121)) { throw 'SHA remoto divergente' }
 gh pr checks 3 --repo wilhamsouza/Tatuzin
 gh run list --repo wilhamsouza/Tatuzin --branch codex/checkpoint-tatuzin-20261121 --limit 8
 ```
@@ -157,7 +210,7 @@ Migrations aditivas permanecem. Não apagar tabelas ou restaurar dump sobre a ba
 
 ## 6. Owner e Admin: build e releases imutáveis
 
-Depois de testes e autorização, faça os builds no **PowerShell** do notebook, com árvore limpa no SHA aprovado e SDK fixado:
+Preferir `Prepare-Release.ps1 -BuildWeb` e `Publish-Web.ps1`, que selecionam apenas os painéis alterados. Os blocos manuais abaixo são referência de recuperação: executar somente o bloco do painel efetivamente alterado, após testes e autorização, com árvore limpa no SHA aprovado e SDK fixado:
 
 ```powershell
 Set-Location C:\dev\Tatuzin

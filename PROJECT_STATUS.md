@@ -37,10 +37,21 @@ A publicação no GitHub não atualiza automaticamente esses serviços. Nenhum d
 ## Decisões de desenvolvimento
 
 - ERP no notebook; OT Crystal 15.30 continua na VM, sem alterações por este trabalho.
-- Windows 10 x64 com Flutter/Android SDK/ADB nativos; backend e PostgreSQL 16 no WSL2 Ubuntu 24.04. Sem emulador Android ou Docker Desktop obrigatórios.
-- Um clone em `C:\dev\Tatuzin`, acessível pelo WSL em `/mnt/c/dev/Tatuzin`. Somente o Flutter Windows gera caches Flutter; somente o Node WSL instala `backend/node_modules`.
-- Flutter **3.41.9**, Dart incluído no SDK, Node **24.14.1**, dependências dos lockfiles. A máquina da auditoria tinha Node 24.22.3 e não tinha mais o SDK Flutter temporário referenciado nos caches antigos; a validação Flutter atual fica a cargo do CI fixado.
+- Windows 10 x64 e Codex Desktop local para todos os componentes, com Flutter/Dart, Node/npm, Prisma/TypeScript, JDK 17, Android SDK/ADB, Git/GitHub CLI e PostgreSQL 16 nativos. Não usar WSL2, Ubuntu local, Docker Desktop, VMs ou emuladores Android.
+- Checkout de trabalho desta preparação: `C:\Simples\build\tatuzin-windows`, na branch de continuidade, criado do checkpoint `75d38fee519a714ebfce18bcd12aa3da588468d2`. A árvore `main` em `C:\Simples` tinha alterações locais e foi preservada. Não apagar o diretório pai `build` desse worktree.
+- Flutter **3.41.9** / Dart **3.11.5** instalados em paralelo ao Flutter de outro projeto; Node **24.14.1**, JDK **17.0.15**, SDK Android API 36/Build Tools 35/NDK 28.2 existentes reaproveitados. GitHub CLI **2.106.0** configurado com credencial existente, sem exposição; PostgreSQL **16.16** portátil, cluster próprio loopback/55442. Versões exatas Prisma/TypeScript vêm do lockfile preservado.
+- `scripts/windows` seleciona SDKs por terminal, limita Gradle a 2 GB/um worker e executa instalações/testes por componente. Bancos fictícios separados para desenvolvimento, cash e integrações; nenhum serviço PostgreSQL/firewall ou banco preexistente foi alterado.
+- Publicação e rollback têm plano por padrão, SHA/autorização explícitos, CI do commit, backups/ensaio isolado na VM, build somente dos componentes alterados e rollback de imagem/symlink. Push não dispara deploy. Chave piloto fica na VM; Windows produz candidato sem assinatura e SHA-256.
 - Produção não fornece `.env`, dados reais ou chave de assinatura ao notebook por Git. Desenvolvimento usa contas e bancos fictícios.
+
+## Validação do ambiente nativo em 01/12/2026
+
+- Flutter 3.41.9/Dart 3.11.5, Node 24.14.1, JDK 17, SDK Android e licenças conferidos; `flutter doctor -v` sem problemas. Uma seleção Flutter global de JDK 21 foi preservada: o wrapper do projeto seleciona JDK 17 em configuração própria.
+- Dependências backend/app/Owner/Admin instaladas pelos lockfiles, sem modificá-los. O npm informou 12 vulnerabilidades herdadas (1 baixa, 4 moderadas, 6 altas, 1 crítica); não houve atualização de dependências ou execução de audit fix nesta tarefa de ambiente.
+- TypeScript compilado, 60 migrations aplicadas apenas nos três bancos locais; 5 testes da proteção Prisma e 12 integrações backend passaram, sem skips. API local iniciada e readiness HTTP 200; processo de teste e cluster encerrados após validação.
+- Testes das travas em Windows PowerShell 5.1 passaram, incluindo caminhos com espaços, plano sem SSH, SHA autorizado, componente inalterado, árvore suja, crescimento de versão/versionCode e ausência de rebuild para docs/scripts. Três testes Python de staging web passaram; sintaxe Bash/PowerShell validada.
+- SSH existente e saúde oficial consultados somente por leitura: API/readiness pronta e Owner/Admin HTTP 200; imagem backend e links web preservados. Nenhum deploy, migration oficial, assinatura, distribuição de APK ou alteração OT foi executado.
+- Checks do checkpoint inicial conferidos no GitHub: CI (backend, integração cruzada e três Flutter) e Experience pilot APK bem-sucedidos; PR #3 aberto em draft. Checks de próximos commits devem ser conferidos pelo SHA exato.
 
 ## Pendências e limites conhecidos
 
@@ -48,7 +59,7 @@ A publicação no GitHub não atualiza automaticamente esses serviços. Nenhum d
 - Conferir saldos legados sem origem comprovada; importação de caixas existentes apenas no SQLite e recuperação de eventos antigos continuam sujeitas a evidência e decisão administrativa. Não marcar tudo como conciliado.
 - Checkout imediato usa um único meio de pagamento. Parcelas de fiado são operações próprias; não inferir divisão de uma venda entre vários meios.
 - Compatibilidade exige backend novo antes de clientes novos. Skips de testes não são comprovação de integração.
-- Instalar e validar o ambiente no notebook e realizar backup privado recuperável da assinatura, mantendo o original na VM. A chave existente identificada é a do pacote piloto; uma assinatura oficial precisa de sua própria chave original autorizada.
+- Conectar/desbloquear/autorizar o celular físico para homologação e conferir versão/versionCode do APK realmente distribuído antes da próxima versão. Nenhum celular estava conectado durante a preparação. Preservar o backup privado recuperável da assinatura na VM; não transferir a chave ao notebook. A chave existente é a do pacote piloto.
 - Planejar publicação futura com autorização e homologação próprias. Não fazer merge do PR #3 nesta etapa.
 
 Detalhes: [reconciliação financeira](docs/financial-reconciliation-status.md), [caixa](docs/cash-workspace-release-runbook.md), [Windows](docs/SETUP_WINDOWS.md), [deploy](docs/DEPLOYMENT.md). Os resultados finais do CI e o SHA publicado são verificáveis no PR #3 e no histórico desta branch.

@@ -6,6 +6,20 @@ on:
   pull_request:
 
 jobs:
+  windows-release-guards:
+    name: Windows release guards (PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate safe plans and authorization guards without SSH
+        shell: powershell
+        run: ./scripts/windows/Test-Automation.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate immutable web staging and unsafe archive rejection
+        run: python backend/scripts/test-stage-web-release.py
+
   fiado-cross-stack:
     name: Fiado SQLite and API integration
     runs-on: ubuntu-latest

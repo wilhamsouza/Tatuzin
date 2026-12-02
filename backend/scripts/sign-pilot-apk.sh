@@ -26,7 +26,7 @@ apksigner sign --ks "${SIGNING_DIR}/pilot.p12" --ks-type PKCS12 \
   --out "$OUTPUT_APK" "$INPUT_APK"
 actual="$(apksigner verify --print-certs "$OUTPUT_APK")"
 expected="$(cat "${SIGNING_DIR}/certificate.sha256")"
-if ! printf '%s\n' "$actual" | rg -Fq "$expected"; then
+if ! printf '%s\n' "$actual" | grep -Fq -- "$expected"; then
   rm -f "$OUTPUT_APK"
   echo 'Signing certificate did not match the pinned private key.' >&2
   exit 1
