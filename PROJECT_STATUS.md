@@ -54,6 +54,7 @@ A publicação no GitHub não atualiza automaticamente esses serviços. Nenhum d
 - Após a correção das fixtures, passaram mais 36 testes backend e 48 Flutter no Windows. O banco local foi movido sem perda para `.local/postgres`, com reinicialização e parada validadas; `flutter clean` atua apenas nos caches do projeto.
 - SSH existente e saúde oficial consultados somente por leitura: API/readiness pronta e Owner/Admin HTTP 200; imagem backend e links web preservados. Nenhum deploy, migration oficial, assinatura, distribuição de APK ou alteração OT foi executado.
 - Pré-requisitos remotos conferidos: Python 3.12.3, Compose 2.40.3, aapt/apksigner e utilitários Bash existentes. Alinhamento/verificação 16 KB ocorre no Windows; não depende de instalar zipalign na VM.
+- O debug herdava a política Android de HTTPS e bloqueava a API local. O manifesto debug agora permite HTTP apenas em localhost/127.0.0.1 para `adb reverse`, com recurso próprio da variante; a política release exige HTTPS. Não há alteração funcional ou de versão publicada.
 - Checks do checkpoint inicial conferidos no GitHub: CI (backend, integração cruzada e três Flutter) e Experience pilot APK bem-sucedidos; PR #3 aberto em draft. Checks de próximos commits devem ser conferidos pelo SHA exato.
 
 ## Pendências e limites conhecidos

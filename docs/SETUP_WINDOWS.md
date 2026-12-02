@@ -96,6 +96,8 @@ flutter run -d SERIAL --dart-define-from-file=config/development.json
 
 Ativar depuração USB, desbloquear e autorizar o notebook na tela do celular. O reverse vai diretamente à API nativa Windows; renovar após reconexão. Não desinstalar o piloto oficial ou apagar dados offline para instalar debug com outra assinatura. Nenhum aparelho é necessário para analisar, testar ou compilar.
 
+A variante debug possui política Android própria permitindo HTTP somente em `127.0.0.1` e `localhost`, necessário para `adb reverse`. A configuração release continua exigindo HTTPS. O manifesto debug substitui apenas a referência dessa política, seguindo a [prioridade dos manifestos de variantes](https://developer.android.com/build/manage-manifests) e a [configuração de segurança por domínio](https://developer.android.com/privacy-and-security/security-config).
+
 Owner ou Admin, um de cada vez:
 
 ```powershell
