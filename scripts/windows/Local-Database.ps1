@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([ValidateSet('Initialize','Start','Stop','Status')][string]$Action = 'Status')
 . "$PSScriptRoot/Enter-Environment.ps1"
-$dbRoot = Join-Path $script:RepoRoot 'build/postgres-local'
+$dbRoot = Join-Path $script:RepoRoot '.local/postgres'
 $data = Join-Path $dbRoot 'data'
 $passwordFile = Join-Path $dbRoot 'password'
 $pg = Join-Path $script:WindowsSettings.PostgresRoot 'bin'
@@ -28,7 +28,7 @@ switch ($Action) {
             # No pipeline handles inherited by postgres; wait for pg_ctl, not its server tree.
             $startArgs = @('start','-D',('"{0}"' -f $data),'-l',('"{0}"' -f (Join-Path $dbRoot 'server.log')),'-w')
             $process = Start-Process -FilePath "$pg/pg_ctl.exe" -ArgumentList $startArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $dbRoot 'start.stdout.log') -RedirectStandardError (Join-Path $dbRoot 'start.stderr.log')
-            if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Cluster start failed; inspect build/postgres-local/start.*.log.' }
+            if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Cluster start failed; inspect .local/postgres/start.*.log.' }
         }
         # Retry-safe provisioning on our own cluster; never delete/reset existing databases.
         if ($Action -in 'Initialize','Start') {

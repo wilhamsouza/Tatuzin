@@ -23,6 +23,7 @@ foreach ($web in @('owner','admin')) {
     Push-Location $folder
     try {
         Invoke-Native flutter @('build','web','--release','--no-pub',"--dart-define=TATUZIN_$($web.ToUpperInvariant())_API_URL=https://api.tatuzin.com.br/api")
+        Assert-CleanCommit $sha
         $webRoot = Join-Path $folder 'build/web'
         Write-Utf8 (Join-Path $webRoot 'release.json') ([ordered]@{sourceCommit=$sha;release="$web-$id";createdUtc=[DateTime]::UtcNow.ToString('o');mainDartJsSha256=(Get-FileHash (Join-Path $webRoot 'main.dart.js') -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json)
         $name = "$web.tar.gz"

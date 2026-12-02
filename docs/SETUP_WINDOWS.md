@@ -21,7 +21,7 @@ Baixar Flutter pelo [arquivo oficial](https://docs.flutter.dev/install/archive),
 
 ## 2. Checkout e seleção de ferramentas
 
-Branch `codex/checkpoint-tatuzin-20261121`, checkpoint inicial `75d38fee519a714ebfce18bcd12aa3da588468d2`, PR #3 em draft. Não sobrescrever árvore suja. Nesta preparação, `C:\Simples` tinha alterações locais em `main`; o checkout isolado fica em **`C:\Simples\build\tatuzin-windows`**, na branch solicitada. Abrir essa pasta no Codex Desktop. Ela é um worktree; não remover a pasta `build` da raiz `C:\Simples`. Caches do worktree ficam no seu próprio `build`.
+Branch `codex/checkpoint-tatuzin-20261121`, checkpoint inicial `75d38fee519a714ebfce18bcd12aa3da588468d2`, PR #3 em draft. Não sobrescrever árvore suja. Nesta preparação, `C:\Simples` tinha alterações locais em `main`; o checkout isolado fica em **`C:\Simples\.tatuzin\workspace`**, na branch solicitada. Abrir essa pasta no Codex Desktop. Ela é um worktree; SDKs portáteis ficam em `C:\Simples\.tatuzin\toolchains`. Checkout, SDKs e dados persistentes ficam fora de diretórios `build`, para sobreviver a `flutter clean`.
 
 Em um clone novo, usar Git nativo, a branch acima e `git config core.autocrlf false`. Nunca copiar caches `.dart_tool`/`node_modules` de Linux ou de outro SDK. Não executar reset, clean ou merge do PR #3 para configurar o ambiente.
 
@@ -69,7 +69,7 @@ Instalações são sequenciais: `npm ci`, `prisma generate` e `flutter pub get -
 .\scripts\windows\Initialize-Development.ps1
 ```
 
-Cria somente `build/postgres-local`, com ACL do usuário, senha aleatória privada, PostgreSQL 16 em `127.0.0.1:55442`, `shared_buffers=64MB`, 20 conexões. Não instala serviço/firewall nem modifica bancos existentes. Bancos separados: `tatuzin_dev`, `tatuzin_cash_test`, `tatuzin_integration_test`. Initialize nunca apaga/reinicializa dados existentes. Uma interrupção na criação deve ser inspecionada antes de qualquer reparo manual.
+Cria somente `.local/postgres` (ignorado pelo Git e preservado por `flutter clean`), com ACL do usuário, senha aleatória privada, PostgreSQL 16 em `127.0.0.1:55442`, `shared_buffers=64MB`, 20 conexões. Não instala serviço/firewall nem modifica bancos existentes. Bancos separados: `tatuzin_dev`, `tatuzin_cash_test`, `tatuzin_integration_test`. Initialize nunca apaga/reinicializa dados existentes. Uma interrupção na criação deve ser inspecionada antes de qualquer reparo manual.
 
 `Initialize-Development.ps1` cria `backend/.env` e `config/development.json` somente se ausentes. Usa senha do cluster próprio, JWT aleatório, ACL do usuário, `tatuzin_dev`, HOST de loopback e porta da API 4000; preserva arquivos existentes. Não exibir os valores em logs/PR. Nunca copiar ambientes/dumps reais ou chaves da VM. `migrate deploy` aplica o histórico no banco local; `migrate dev` só em tarefa de schema própria. Não executar reset/seed como configuração padrão.
 

@@ -3,7 +3,7 @@ param()
 . "$PSScriptRoot/Enter-Environment.ps1"
 $envFile = Join-Path $script:RepoRoot 'backend/.env'
 if (!(Test-Path -LiteralPath $envFile)) {
-    $password = (Get-Content -LiteralPath (Join-Path $script:RepoRoot 'build/postgres-local/password') -Raw).Trim()
+    $password = (Get-Content -LiteralPath (Join-Path $script:RepoRoot '.local/postgres/password') -Raw).Trim()
     $bytes = New-Object byte[] 48
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }

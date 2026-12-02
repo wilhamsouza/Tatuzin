@@ -79,7 +79,7 @@ Concluir revisão, testes dos projetos afetados, homologação necessária e aut
 No PowerShell nativo, com árvore revisada:
 
 ```powershell
-Set-Location C:\Simples\build\tatuzin-windows
+Set-Location C:\Simples\.tatuzin\workspace
 git status --short --branch
 git diff --check
 git diff

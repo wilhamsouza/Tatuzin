@@ -26,6 +26,7 @@ try {
         '--build-name',$Version,'--build-number',"$VersionCode",
         "--dart-define=TATUZIN_APP_VERSION=$Version-pilot",'--dart-define=TATUZIN_PILOT=true',
         '--dart-define=TATUZIN_PILOT_OFFICIAL=true','--dart-define=TATUZIN_API_BASE_URL=https://api.tatuzin.com.br/api')
+    Assert-CleanCommit $sha
     $apk = Join-Path $script:RepoRoot 'build/app/outputs/flutter-apk/app-release.apk'
     $tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
     $badging = & "$tools/aapt.exe" dump badging $apk

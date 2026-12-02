@@ -12,7 +12,7 @@ Push-Location (Join-Path $script:RepoRoot $folder)
 try {
     if ($Component -eq 'backend') {
         # Never inherit .env.production or a caller's database. Only our own local cluster.
-        $dbRoot = Join-Path $script:RepoRoot 'build/postgres-local'
+        $dbRoot = Join-Path $script:RepoRoot '.local/postgres'
         Invoke-Native pg_ctl @('status','-D',(Join-Path $dbRoot 'data'))
         $password = (Get-Content -LiteralPath (Join-Path $dbRoot 'password') -Raw).Trim()
         $env:DATABASE_URL = "postgresql://tatuzin_local:${password}@127.0.0.1:55442/tatuzin_cash_test"
