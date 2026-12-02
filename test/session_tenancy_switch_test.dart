@@ -160,7 +160,7 @@ Future<void> _insertDashboardSale(
   required int totalCents,
 }) async {
   final database = await container.read(appDatabaseProvider).database;
-  final now = DateTime.now();
+  final now = DateTime.now().toUtc();
   await database.insert(TableNames.vendas, {
     'uuid': 'sale-${now.microsecondsSinceEpoch}',
     'cliente_id': null,

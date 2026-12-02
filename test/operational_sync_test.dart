@@ -1047,7 +1047,7 @@ void main() {
           appDatabase,
           categoryRepository: categoryRepository,
         );
-        final soldAt = DateTime.now().toIso8601String();
+        final soldAt = DateTime.now().toUtc().toIso8601String();
         final runner = OperationalSyncRunner(
           queueRepository: queue,
           remoteDataSource: _FakeOperationalSyncRemoteDataSource(

@@ -10,6 +10,7 @@ import type { Prisma } from "@prisma/client";
 import { createApp } from "../../app";
 import { env } from "../../config/env";
 import { prisma } from "../../database/prisma";
+import { businessDateKey } from "../../shared/business-time";
 import { getPlanEntitlements } from "../plans/plan-catalog.service";
 
 const runId = `owner-routes-${Date.now()}`;
@@ -1541,7 +1542,7 @@ async function createBusinessData(fixture: {
 }
 
 function todayDate() {
-  return new Date().toISOString().slice(0, 10);
+  return businessDateKey(new Date());
 }
 
 function signToken(input: {

@@ -211,7 +211,7 @@ describe('tenant costs routes', () => {
 });
 
 async function createFixture(options?: { createLicense?: boolean }) {
-  const now = new Date();
+  const now = businessCalendarDay(new Date());
   const monthStart = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
   );
@@ -296,7 +296,8 @@ async function createFixture(options?: { createLicense?: boolean }) {
 }
 
 async function seedCosts(companyId: string) {
-  const now = new Date();
+  const instant = new Date();
+  const now = businessCalendarDay(instant);
   const overdue = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   await prisma.cost.createMany({
     data: [
@@ -324,7 +325,7 @@ async function seedCosts(companyId: string) {
         amountCents: 7000,
         referenceDate: now,
         status: 'paid',
-        paidAt: now,
+        paidAt: instant,
         paymentMethod: 'pix',
       },
     ],

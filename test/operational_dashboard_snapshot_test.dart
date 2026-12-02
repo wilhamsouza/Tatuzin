@@ -48,7 +48,7 @@ void main() {
       await container.read(appStartupProvider.future);
 
       final database = await container.read(appDatabaseProvider).database;
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       final yesterday = now.subtract(const Duration(days: 1));
       final clientId = await database.insert(TableNames.clientes, {
         'uuid': 'client-${now.microsecondsSinceEpoch}',
