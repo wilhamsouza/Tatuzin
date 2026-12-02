@@ -55,6 +55,7 @@ A publicação no GitHub não atualiza automaticamente esses serviços. Nenhum d
 - SSH existente e saúde oficial consultados somente por leitura: API/readiness pronta e Owner/Admin HTTP 200; imagem backend e links web preservados. Nenhum deploy, migration oficial, assinatura, distribuição de APK ou alteração OT foi executado.
 - Pré-requisitos remotos conferidos: Python 3.12.3, Compose 2.40.3, aapt/apksigner e utilitários Bash existentes. Alinhamento/verificação 16 KB ocorre no Windows; não depende de instalar zipalign na VM.
 - O debug herdava a política Android de HTTPS e bloqueava a API local. O manifesto debug agora permite HTTP apenas em localhost/127.0.0.1 para `adb reverse`, com recurso próprio da variante; a política release exige HTTPS. Não há alteração funcional ou de versão publicada.
+- APK debug ARM64 compilado no Windows com JDK 17/Flutter 3.41.9: pacote técnico `br.com.tatuzin.gestao`, `1.0.10+15`, API local, sem instalação/distribuição. Candidatos oficiais usam separadamente `Build-Apk.ps1`, pacote piloto2 e assinatura na VM. Cache Gradle e configurações Flutter ficam em `.local`, preservando SDKs, banco e limite de memória quando se usa `flutter clean`. Cache `.kotlin` gerado foi excluído do versionamento.
 - Checks do checkpoint inicial conferidos no GitHub: CI (backend, integração cruzada e três Flutter) e Experience pilot APK bem-sucedidos; PR #3 aberto em draft. Checks de próximos commits devem ser conferidos pelo SHA exato.
 
 ## Pendências e limites conhecidos

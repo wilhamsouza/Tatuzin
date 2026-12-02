@@ -6,7 +6,7 @@ $script:WindowsSettings = Get-Content -LiteralPath $settings -Raw | ConvertFrom-
 $env:JAVA_HOME = $script:WindowsSettings.JavaHome
 $env:ANDROID_HOME = $script:WindowsSettings.AndroidHome
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:GRADLE_USER_HOME = Join-Path $script:RepoRoot 'build/gradle-home'
+$env:GRADLE_USER_HOME = Join-Path $script:RepoRoot '.local/gradle-home'
 $paths = @(
     (Join-Path $script:WindowsSettings.FlutterRoot 'bin'),
     (Join-Path $env:JAVA_HOME 'bin'),
@@ -27,7 +27,7 @@ $env:DART_SUPPRESS_ANALYTICS = 'true'
 # Flutter's configured JDK takes precedence over JAVA_HOME. Isolate only Flutter's
 # APPDATA during invocation so an existing global JDK 21 setting is preserved.
 $env:TATUZIN_FLUTTER_BIN = Join-Path $script:WindowsSettings.FlutterRoot 'bin/flutter.bat'
-$env:TATUZIN_FLUTTER_APPDATA = Join-Path $script:RepoRoot 'build/flutter-settings'
+$env:TATUZIN_FLUTTER_APPDATA = Join-Path $script:RepoRoot '.local/flutter-settings'
 New-Item -ItemType Directory -Force $env:TATUZIN_FLUTTER_APPDATA | Out-Null
 Write-Utf8 (Join-Path $env:TATUZIN_FLUTTER_APPDATA '.flutter_settings') (@{'jdk-dir'=$env:JAVA_HOME;'android-sdk'=$env:ANDROID_HOME} | ConvertTo-Json)
 function global:flutter {

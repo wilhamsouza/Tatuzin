@@ -37,7 +37,7 @@ gh auth status
 # Se necessário: gh auth login --hostname github.com --git-protocol https --web
 ```
 
-O JSON é ignorado pelo Git. `Enter-Environment` seleciona JDK/Flutter/Android/PostgreSQL/GitHub CLI só no terminal atual, sem alterar PATH/Java dos demais projetos. O comando PowerShell `flutter` envolve o binário fixado com configurações em `build/flutter-settings`, porque uma seleção Flutter global de JDK prevalece sobre JAVA_HOME. APPDATA é restaurado após cada chamada; não chamar `flutter.bat` diretamente para builds desse fluxo. Execute o script em cada terminal novo. Não use `setx PATH`. O Gradle usa `build/gradle-home`, heap **2 GB**, um worker e Kotlin no processo; configurações pessoais ficam intactas. Nenhum script instala Docker/WSL ou inicia emulador.
+O JSON é ignorado pelo Git. `Enter-Environment` seleciona JDK/Flutter/Android/PostgreSQL/GitHub CLI só no terminal atual, sem alterar PATH/Java dos demais projetos. O comando PowerShell `flutter` envolve o binário fixado com configurações em `.local/flutter-settings`, porque uma seleção Flutter global de JDK prevalece sobre JAVA_HOME. APPDATA é restaurado após cada chamada; não chamar `flutter.bat` diretamente para builds desse fluxo. Execute o script em cada terminal novo. Não use `setx PATH`. O Gradle usa `.local/gradle-home`, heap **2 GB**, um worker e Kotlin no processo; configurações pessoais ficam intactas. Cache e limites de memória sobrevivem a `flutter clean`. Nenhum script instala Docker/WSL ou inicia emulador.
 
 Se faltarem componentes Android, com o JDK 17 selecionado:
 

@@ -14,7 +14,7 @@ foreach ($tool in @('ssh','scp','gh','flutter')) {
 }
 $settings = @{FlutterRoot=$fake;JavaHome=$fake;AndroidHome=$fake;GitHubCliBin=$fake;PostgresRoot=$fake}
 Write-Utf8 (Join-Path $fixture '.windows.local.json') ($settings | ConvertTo-Json)
-Write-Utf8 (Join-Path $fixture '.gitignore') "build/`n.windows.local.json`n.test-tools/`n"
+Write-Utf8 (Join-Path $fixture '.gitignore') "build/`n.local/`n.windows.local.json`n.test-tools/`n"
 Write-Utf8 (Join-Path $fixture '.flutter-version') '3.41.9'
 Write-Utf8 (Join-Path $fixture '.node-version') '24.14.1'
 Write-Utf8 (Join-Path $fixture 'pubspec.yaml') "version: 1.0.10+15`n"

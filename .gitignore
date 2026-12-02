@@ -77,3 +77,4 @@ app.*.map.json
 /_device_db_check/
 .windows.local.json
 /.local/
+/android/.kotlin/
